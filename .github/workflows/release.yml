@@ -1,7 +1,8 @@
+# Manual: Actions tab -> Release -> Run workflow.
+# Publishes every version in CHANGELOG.md that has no release yet, from its "Release X.Y.Z" commit.
 name: Release
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -9,20 +10,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build Linux and Windows binaries
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 zip
-          V=${GITHUB_REF_NAME#v}
-          gcc -std=c11 -O2 -static src/*.c -o suma -lm
-          sh tests/run.sh ./suma
-          x86_64-w64-mingw32-gcc -std=c11 -O2 -static -s -D__USE_MINGW_ANSI_STDIO=1 src/*.c -o suma.exe -lm
-          zip -qr "suma-$V-windows-x64.zip" suma.exe run.bat examples README.md CHANGELOG.md
-          tar czf "suma-$V-linux-x64.tar.gz" suma examples README.md CHANGELOG.md
-          awk -v v="$V" '/^## \[/ {p = index($0, "[" v "]") > 0; next} p' CHANGELOG.md > notes.md
-      - name: Publish GitHub release
+        with:
+          fetch-depth: 0
+      - name: Build and publish missing releases
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" suma-*.zip suma-*.tar.gz \
-            --title "Suma ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 zip
+          cp CHANGELOG.md /tmp/changelog.md
+          versions=$(sed -n 's/^## \[\([0-9.]*\)\].*/\1/p' /tmp/changelog.md | sort -V)
+          newest=$(echo "$versions" | tail -1)
+          for V in $versions; do
+            if gh release view "v$V" >/dev/null 2>&1; then echo "v$V exists"; continue; fi
+            sha=$(git log origin/main --format=%H --grep="^Release $V$" -n 1)
+            if [ -z "$sha" ]; then echo "::error::no 'Release $V' commit"; exit 1; fi
+            git checkout -q "$sha"
+            gcc -std=c11 -O2 -static src/*.c -o suma -lm
+            sh tests/run.sh ./suma
+            x86_64-w64-mingw32-gcc -std=c11 -O2 -static -s -D__USE_MINGW_ANSI_STDIO=1 src/*.c -o suma.exe -lm
+            zip -qr "suma-$V-windows-x64.zip" suma.exe run.bat examples README.md CHANGELOG.md
+            tar czf "suma-$V-linux-x64.tar.gz" suma examples README.md CHANGELOG.md
+            awk -v v="$V" '/^## \[/ {p = index($0, "[" v "]") > 0; next} p' /tmp/changelog.md > /tmp/notes.md
+            latest=false; [ "$V" = "$newest" ] && latest=true
+            gh release create "v$V" "suma-$V-windows-x64.zip" "suma-$V-linux-x64.tar.gz" \
+              --target "$sha" --title "Suma $V" --notes-file /tmp/notes.md --latest=$latest
+            rm -f suma suma.exe suma-*.zip suma-*.tar.gz
+          done
