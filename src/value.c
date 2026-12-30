@@ -49,6 +49,71 @@ void array_push(ObjArray *a, Value v) {
     a->items[a->count++] = v;
 }
 
+ObjMap *map_new(void) {
+    ObjMap *m = object_new(sizeof(ObjMap), O_MAP);
+    m->keys = m->values = NULL;
+    m->count = m->capacity = m->slot_count = 0;
+    m->slots = NULL;
+    return m;
+}
+
+static uint64_t hash(Value key) {
+    if (key.tag == V_INT) return (uint64_t)key.as.i * 0x9E3779B97F4A7C15u >> 16;
+    uint64_t h = 1469598103934665603u; /* FNV-1a */
+    for (int i = 0; i < AS_STRING(key)->length; i++)
+        h = (h ^ (unsigned char)AS_STRING(key)->chars[i]) * 1099511628211u;
+    return h;
+}
+
+/* slot holding key, or the free slot where it belongs */
+static int probe(const ObjMap *m, Value key) {
+    int i = (int)(hash(key) & (uint64_t)(m->slot_count - 1));
+    while (m->slots[i] && !values_equal(m->keys[m->slots[i] - 1], key))
+        i = (i + 1) & (m->slot_count - 1);
+    return i;
+}
+
+int map_find(const ObjMap *m, Value key) {
+    return m->count ? m->slots[probe(m, key)] - 1 : -1;
+}
+
+static void reindex(ObjMap *m) {
+    memset(m->slots, 0, sizeof(int) * m->slot_count);
+    for (int i = 0; i < m->count; i++) m->slots[probe(m, m->keys[i])] = i + 1;
+}
+
+void map_set(ObjMap *m, Value key, Value value) {
+    int at = map_find(m, key);
+    if (at >= 0) { m->values[at] = value; return; }
+    if (m->count == m->capacity) {
+        if (m->capacity > (1 << 26)) runtime_error("map is too large");
+        int cap = m->capacity ? m->capacity * 2 : 8;
+        m->keys = xrealloc(m->keys, sizeof(Value) * cap);
+        m->values = xrealloc(m->values, sizeof(Value) * cap);
+        allocated += (2 * sizeof(Value) + 2 * sizeof(int)) * (size_t)(cap - m->capacity);
+        m->capacity = cap;
+        m->slot_count = cap * 2;
+        m->slots = xrealloc(m->slots, sizeof(int) * m->slot_count);
+        reindex(m);
+    }
+    m->keys[m->count] = key;
+    m->values[m->count] = value;
+    m->slots[probe(m, key)] = m->count + 1;
+    m->count++;
+}
+
+/* keeps insertion order, so removal is O(n) */
+bool map_remove(ObjMap *m, Value key) {
+    int at = map_find(m, key);
+    if (at < 0) return false;
+    size_t tail = sizeof(Value) * (size_t)(m->count - at - 1);
+    memmove(m->keys + at, m->keys + at + 1, tail);
+    memmove(m->values + at, m->values + at + 1, tail);
+    m->count--;
+    reindex(m);
+    return true;
+}
+
 bool values_equal(Value a, Value b) {
     switch (a.tag) {
         case V_INT: return a.as.i == b.as.i;
@@ -94,6 +159,16 @@ static void format(Buffer *b, Value v, int depth) {
                 if (depth) text(b, "\"");
             } else if (depth > 8) {
                 text(b, "...");
+            } else if (v.as.o->kind == O_MAP) {
+                ObjMap *m = AS_MAP(v);
+                text(b, "{");
+                for (int i = 0; i < m->count; i++) {
+                    if (i) text(b, ", ");
+                    format(b, m->keys[i], depth + 1);
+                    text(b, ": ");
+                    format(b, m->values[i], depth + 1);
+                }
+                text(b, "}");
             } else if (v.as.o->kind == O_STRUCT) {
                 ObjArray *a = AS_ARRAY(v);
                 TypeInfo *info = type_info(a->type);
@@ -140,9 +215,12 @@ void gc_mark(Value v) {
 void gc_sweep(void) {
     while (gray_count) {
         Obj *o = gray[--gray_count];
-        if (o->kind != O_STRING) {
+        if (o->kind == O_ARRAY || o->kind == O_STRUCT) {
             ObjArray *a = (ObjArray *)o;
             for (int i = 0; i < a->count; i++) gc_mark(a->items[i]);
+        } else if (o->kind == O_MAP) {
+            ObjMap *m = (ObjMap *)o;
+            for (int i = 0; i < m->count; i++) { gc_mark(m->keys[i]); gc_mark(m->values[i]); }
         }
     }
     Obj **link = &objects;
@@ -150,10 +228,16 @@ void gc_sweep(void) {
         Obj *o = *link;
         if (o->marked) { o->marked = false; link = &o->next; continue; }
         *link = o->next;
-        if (o->kind != O_STRING) {
+        if (o->kind == O_ARRAY || o->kind == O_STRUCT) {
             ObjArray *a = (ObjArray *)o;
             allocated -= sizeof(ObjArray) + sizeof(Value) * (size_t)a->capacity;
             free(a->items);
+        } else if (o->kind == O_MAP) {
+            ObjMap *m = (ObjMap *)o;
+            allocated -= sizeof(ObjMap) + (2 * sizeof(Value) + 2 * sizeof(int)) * (size_t)m->capacity;
+            free(m->keys);
+            free(m->values);
+            free(m->slots);
         } else allocated -= sizeof(ObjString) + (size_t)((ObjString *)o)->length + 1;
         free(o);
     }

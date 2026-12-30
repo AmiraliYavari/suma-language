@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SUMA_VERSION "0.3.0"
+#define SUMA_VERSION "0.4.0"
 #define MAX_LOCALS 256
 #define MAX_PARAMS 32
 #define MAX_FIELDS 64
@@ -16,7 +16,7 @@
 /* ---------- Tokens ---------- */
 typedef enum {
     T_EOF, T_IDENT, T_INT, T_FLOAT, T_STRING,
-    T_LET, T_CONST, T_FN, T_STRUCT, T_RETURN, T_IF, T_ELSE, T_WHILE, T_FOR, T_IN,
+    T_LET, T_CONST, T_FN, T_STRUCT, T_IMPORT, T_RETURN, T_IF, T_ELSE, T_WHILE, T_FOR, T_IN,
     T_BREAK, T_CONTINUE, T_TRUE, T_FALSE,
     T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_LBRACKET, T_RBRACKET,
     T_COMMA, T_DOT, T_SEMI, T_COLON,
@@ -32,16 +32,17 @@ typedef struct {
     int line;
 } Token;
 
-void lexer_init(const char *source);
+void lexer_init(const char *source, int file);
 Token lexer_next(void);
 
 /* ---------- Types (interned: equal types have equal ids) ---------- */
 typedef int Type;
 enum { TY_NONE, TY_VOID, TY_INT, TY_FLOAT, TY_BOOL, TY_STRING, TY_PRIMITIVES };
-typedef enum { K_PRIMITIVE, K_ARRAY, K_STRUCT } TypeKind;
+typedef enum { K_PRIMITIVE, K_ARRAY, K_STRUCT, K_MAP } TypeKind;
 typedef struct {
     TypeKind kind;
-    Type elem;
+    Type elem;                        /* array element, map value */
+    Type key;                         /* map key */
     const char *name;                 /* struct name */
     int name_len;
     const char *field_names[MAX_FIELDS];
@@ -58,11 +59,13 @@ bool is_array(Type t);
 bool is_struct(Type t);
 Type type_struct(const char *name, int len, int line);
 int type_count(void);
+Type type_map(Type key, Type value);
+bool is_map(Type t);
 const char *type_str(Type t);
 
 /* ---------- AST ---------- */
 typedef enum {
-    N_INT, N_FLOAT, N_BOOL, N_STRING, N_ARRAY, N_STRUCT, N_VAR, N_INDEX, N_FIELD, N_ASSIGN,
+    N_INT, N_FLOAT, N_BOOL, N_STRING, N_ARRAY, N_MAP, N_STRUCT, N_VAR, N_INDEX, N_FIELD, N_ASSIGN,
     N_UNARY, N_BINARY, N_LOGICAL, N_CALL,
     N_LET, N_EXPR, N_BLOCK, N_IF, N_WHILE, N_FOR, N_FOR_IN, N_BREAK,
     N_CONTINUE, N_RETURN, N_FN
@@ -99,7 +102,13 @@ struct Node {
     int max_locals;       /* N_FN only */
 };
 
-Node *parse_program(const char *source);
+Node *parse_program(const char *source, const char *path);
+char *read_file(const char *path);
+const char *location(int line);
+
+typedef struct { const char *cur; int line; } LexerState;
+LexerState lexer_save(void);
+void lexer_restore(LexerState s);
 
 typedef struct {
     Node **functions;     /* functions[0] is the top-level script */
@@ -109,13 +118,19 @@ typedef struct {
 
 Program check_program(Node *root);
 
-/* ---------- Built-ins ---------- */
-typedef enum { BI_PRINT, BI_STR, BI_INT, BI_FLOAT, BI_LEN, BI_CLOCK,
-               BI_PUSH, BI_POP, BI_RANGE, BI_COUNT } Builtin;
-extern const char *const builtin_names[BI_COUNT];
+/* ---------- Built-ins (same order as the table in builtins.c) ---------- */
+typedef enum { BI_PRINT, BI_STR, BI_INT, BI_FLOAT, BI_LEN, BI_CLOCK, BI_PUSH,
+    BI_POP, BI_RANGE, BI_HAS, BI_KEYS, BI_REMOVE, BI_INPUT, BI_ARGS, BI_EXIT,
+    BI_ASSERT, BI_SQRT, BI_POW, BI_FLOOR, BI_CEIL, BI_ABS, BI_MIN, BI_MAX,
+    BI_RANDOM, BI_SORT, BI_SUBSTR, BI_FIND, BI_SPLIT, BI_JOIN, BI_UPPER,
+    BI_LOWER, BI_TRIM, BI_REPLACE, BI_CHR, BI_ORD, BI_READ_FILE,
+    BI_WRITE_FILE, BI_COUNT } Builtin;
+typedef struct { const char *name, *signature; } BuiltinInfo;
+extern const BuiltinInfo builtins[BI_COUNT];
+void builtins_set_args(int argc, char **argv);
 
 /* ---------- Values and heap objects ---------- */
-typedef enum { O_STRING, O_ARRAY, O_STRUCT } ObjKind;
+typedef enum { O_STRING, O_ARRAY, O_STRUCT, O_MAP } ObjKind;
 typedef struct Obj {
     struct Obj *next;
     ObjKind kind;
@@ -141,6 +156,16 @@ typedef struct {
     Type type; /* structs only */
 } ObjArray;
 
+/* insertion-ordered hash map with int or string keys */
+typedef struct {
+    Obj obj;
+    Value *keys, *values;
+    int count, capacity;
+    int *slots; /* entry number + 1, 0 = free */
+    int slot_count;
+} ObjMap;
+
+#define AS_MAP(v) ((ObjMap *)(v).as.o)
 #define AS_STRING(v) ((ObjString *)(v).as.o)
 #define AS_ARRAY(v) ((ObjArray *)(v).as.o)
 
@@ -153,6 +178,10 @@ ObjString *string_new(const char *chars, int length);
 ObjArray *array_new(void);
 void array_push(ObjArray *a, Value v);
 bool values_equal(Value a, Value b);
+ObjMap *map_new(void);
+int map_find(const ObjMap *m, Value key);
+void map_set(ObjMap *m, Value key, Value value);
+bool map_remove(ObjMap *m, Value key);
 
 typedef struct { char *data; size_t len, cap; } Buffer;
 void buffer_add(Buffer *b, const char *s, size_t n);
@@ -172,7 +201,7 @@ typedef enum {
     OP_CONCAT, OP_NOT, OP_EQ, OP_NE,
     OP_LT_I, OP_LE_I, OP_GT_I, OP_GE_I,
     OP_LT_F, OP_LE_F, OP_GT_F, OP_GE_F,
-    OP_ARRAY, OP_GET_INDEX, OP_SET_INDEX, OP_STRUCT, OP_GET_FIELD, OP_SET_FIELD,
+    OP_ARRAY, OP_MAP, OP_GET_INDEX, OP_SET_INDEX, OP_STRUCT, OP_GET_FIELD, OP_SET_FIELD,
     OP_JUMP, OP_JUMP_IF_FALSE, OP_LOOP,
     OP_CALL, OP_BUILTIN, OP_RETURN
 } OpCode;

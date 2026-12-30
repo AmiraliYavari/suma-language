@@ -5,9 +5,12 @@
 static const char *cur;
 static int line;
 
-void lexer_init(const char *source) {
+LexerState lexer_save(void) { LexerState s = { cur, line }; return s; }
+void lexer_restore(LexerState s) { cur = s.cur; line = s.line; }
+
+void lexer_init(const char *source, int file) {
     cur = source;
-    line = 1;
+    line = (file << 20) + 1;
     if (strncmp(cur, "\xEF\xBB\xBF", 3) == 0) cur += 3; /* UTF-8 BOM */
 }
 
@@ -43,7 +46,7 @@ static void skip_space(void) {
 
 static TokenType keyword(const char *s, int n) {
     static const struct { const char *word; TokenType type; } words[] = {
-        {"let", T_LET}, {"const", T_CONST}, {"fn", T_FN}, {"struct", T_STRUCT}, {"return", T_RETURN},
+        {"let", T_LET}, {"const", T_CONST}, {"fn", T_FN}, {"struct", T_STRUCT}, {"import", T_IMPORT}, {"return", T_RETURN},
         {"if", T_IF}, {"else", T_ELSE}, {"while", T_WHILE}, {"for", T_FOR}, {"in", T_IN},
         {"break", T_BREAK}, {"continue", T_CONTINUE},
         {"true", T_TRUE}, {"false", T_FALSE},

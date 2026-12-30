@@ -26,7 +26,7 @@ void runtime_error(const char *fmt, ...) {
     for (int i = frame_count - 1; i >= 0 && shown < 10; i--, shown++) {
         Frame *f = &frames[i];
         int at = (int)(f->ip - f->fn->chunk.code) - 1;
-        fprintf(stderr, "  [line %d] in %s\n", f->fn->chunk.lines[at], f->fn->name);
+        fprintf(stderr, "  [%s] in %s\n", location(f->fn->chunk.lines[at]), f->fn->name);
     }
     exit(70);
 }
@@ -160,14 +160,32 @@ int vm_run(Module *module) {
                 push(x);
                 break;
             }
+            case OP_MAP: {
+                int n = READ16();
+                vm_collect();
+                ObjMap *m = map_new();
+                for (int i = 0; i < n; i++) map_set(m, sp[2 * (i - n)], sp[2 * (i - n) + 1]);
+                sp -= 2 * n;
+                push(obj_v(m));
+                break;
+            }
             case OP_GET_INDEX: {
                 Value i = pop(), a = pop();
-                push(*element(a, i));
+                if (a.as.o->kind == O_MAP) {
+                    int at = map_find(AS_MAP(a), i);
+                    if (at < 0) {
+                        Buffer b = {0};
+                        value_format(&b, i);
+                        runtime_error("key \"%s\" is not in the map", b.data);
+                    }
+                    push(AS_MAP(a)->values[at]);
+                } else push(*element(a, i));
                 break;
             }
             case OP_SET_INDEX: {
                 Value x = pop(), i = pop(), a = pop();
-                *element(a, i) = x;
+                if (a.as.o->kind == O_MAP) map_set(AS_MAP(a), i, x);
+                else *element(a, i) = x;
                 push(x);
                 break;
             }

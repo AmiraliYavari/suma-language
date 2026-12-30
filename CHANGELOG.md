@@ -3,6 +3,17 @@
 All notable changes to Suma are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- Maps: `{string: int}` and `{int: T}` with literals, indexing, `has`, `keys`, `remove`, `for in`.
+- `import "file.suma";` for splitting programs into files.
+- Standard library: math, random numbers, strings, sorting, files, `input`, `args`, `exit`, `assert`.
+- Runtime and compile errors name the imported file.
+
+### Changed
+- A user function may now have the same name as a built-in and takes priority over it.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

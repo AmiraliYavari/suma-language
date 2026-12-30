@@ -133,6 +133,7 @@ static void for_in(Node *n) {
     Loop current = { loop, NULL, NULL, 0, 0 };
     int line = n->line;
     gen(n->a);
+    if (is_map(n->a->type)) { emit(OP_BUILTIN, line); emit(BI_KEYS, line); emit(1, line); }
     variable(n->iter, true, line);
     emit(OP_POP, line);
     constant(int_v(0), line);
@@ -187,6 +188,11 @@ static void gen(Node *n) {
             }
             emit(OP_ARRAY, n->line);
             emit16(n->count, n->line);
+            break;
+        case N_MAP:
+            for (int i = 0; i < n->count; i++) gen(n->items[i]);
+            emit(OP_MAP, n->line);
+            emit16(n->count / 2, n->line);
             break;
         case N_STRUCT:
             emit(OP_STRUCT, n->line);

@@ -40,6 +40,16 @@ Type type_struct(const char *name, int len, int line) {
     return add(info);
 }
 
+Type type_map(Type key, Type value) {
+    init();
+    for (int i = TY_PRIMITIVES; i < count; i++)
+        if (types[i].kind == K_MAP && types[i].key == key && types[i].elem == value) return i;
+    TypeInfo info = { .kind = K_MAP, .key = key, .elem = value };
+    return add(info);
+}
+
+bool is_map(Type t) { return type_info(t)->kind == K_MAP; }
+
 bool is_array(Type t) { return type_info(t)->kind == K_ARRAY; }
 
 const char *type_str(Type t) {
@@ -49,6 +59,13 @@ const char *type_str(Type t) {
         char *s = xmalloc(types[t].name_len + 1);
         memcpy(s, types[t].name, types[t].name_len);
         s[types[t].name_len] = '\0';
+        return s;
+    }
+    if (is_map(t)) {
+        const char *k = type_str(type_info(t)->key), *v = type_str(type_info(t)->elem);
+        size_t len = strlen(k) + strlen(v) + 5;
+        char *s = xmalloc(len);
+        snprintf(s, len, "{%s: %s}", k, v);
         return s;
     }
     const char *elem = type_str(type_info(t)->elem);

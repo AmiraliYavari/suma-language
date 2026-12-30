@@ -1,0 +1,10 @@
+let m = {"a": 1, "b": 2};
+m["c"] = 3;
+m["a"] += 10;
+print(m, len(m), m.has("b"), m.has("z"));
+print(m.remove("b"), m.keys(), m);
+for (k in m) { print(k, m[k]); }
+let big: {int: string} = {};
+for (i in range(0, 3000)) { big[i] = str(i); }
+for (i in range(0, 2990)) { big.remove(i); }
+print(big);

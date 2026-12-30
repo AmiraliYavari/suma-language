@@ -1,10 +1,6 @@
 /* Suma semantic analysis: name resolution and static type checking */
 #include "suma.h"
 
-const char *const builtin_names[BI_COUNT] = {
-    "print", "str", "int", "float", "len", "clock", "push", "pop", "range",
-};
-
 typedef struct Context {
     struct Context *parent;
     Node *fn;
@@ -24,7 +20,7 @@ static bool same(const char *a, int al, const char *b, int bl) {
 
 static int builtin_of(const char *s, int n) {
     for (int i = 0; i < BI_COUNT; i++)
-        if (same(s, n, builtin_names[i], (int)strlen(builtin_names[i]))) return i + 1;
+        if (same(s, n, builtins[i].name, (int)strlen(builtins[i].name))) return i + 1;
     return 0;
 }
 
@@ -97,37 +93,79 @@ static void require_argument(Node *call, int i, Type want, const char *what) {
         compile_error(call->line, "%s must be %s, got %s", what, type_str(want), type_str(got));
 }
 
+static Type signature_type(char c) {
+    switch (c) {
+        case 'i': return TY_INT;
+        case 'f': return TY_FLOAT;
+        case 'b': return TY_BOOL;
+        case 's': return TY_STRING;
+        case 'S': return type_array(TY_STRING);
+        default: return TY_VOID;
+    }
+}
+
+static void arity(Node *n, int want) {
+    if (n->count != want)
+        compile_error(n->line, "'%.*s' expects %d argument(s)", n->name_len, n->name, want);
+}
+
 static Type builtin(Node *n, Type hint) {
     Builtin bi = (Builtin)(n->builtin - 1);
-    static const int arity[BI_COUNT] = { -1, 1, 1, 1, 1, 0, 2, 1, 2 };
-    if (arity[bi] >= 0 && n->count != arity[bi])
-        compile_error(n->line, "'%.*s' expects %d argument(s)", n->name_len, n->name, arity[bi]);
+    const char *sig = builtins[bi].signature;
     if (n->count > 255) compile_error(n->line, "too many arguments");
-    Type t;
+    if (bi == BI_RANGE) { /* the one [int] result */
+        arity(n, 2);
+        require_argument(n, 0, TY_INT, "range start");
+        require_argument(n, 1, TY_INT, "range end");
+        return type_array(TY_INT);
+    }
+    if (*sig) {
+        int count = (int)(strchr(sig, '>') - sig);
+        arity(n, count);
+        for (int i = 0; i < count; i++)
+            require_argument(n, i, signature_type(sig[i]), "argument");
+        return signature_type(sig[count + 1]);
+    }
+    if (bi == BI_PRINT) {
+        for (int i = 0; i < n->count; i++) argument(n, i, TY_NONE);
+        return TY_VOID;
+    }
+    arity(n, bi == BI_PUSH || bi == BI_HAS || bi == BI_REMOVE || bi == BI_MIN || bi == BI_MAX ? 2 : 1);
+    Type t = argument(n, 0, bi == BI_POP && hint ? type_array(hint) : TY_NONE);
+    const char *name = builtins[bi].name;
     switch (bi) {
-        case BI_PRINT:
-            for (int i = 0; i < n->count; i++) argument(n, i, TY_NONE);
-            return TY_VOID;
-        case BI_CLOCK: return TY_FLOAT;
-        case BI_STR: argument(n, 0, TY_NONE); return TY_STRING;
-        case BI_RANGE:
-            require_argument(n, 0, TY_INT, "range start");
-            require_argument(n, 1, TY_INT, "range end");
-            return type_array(TY_INT);
+        case BI_STR: return TY_STRING;
         case BI_PUSH:
         case BI_POP:
-            t = argument(n, 0, bi == BI_POP && hint ? type_array(hint) : TY_NONE);
-            if (!is_array(t)) compile_error(n->line, "'%.*s' needs an array", n->name_len, n->name);
+        case BI_SORT:
+            if (!is_array(t)) compile_error(n->line, "'%s' needs an array", name);
             if (bi == BI_POP) return type_info(t)->elem;
-            require_argument(n, 1, type_info(t)->elem, "pushed value");
+            if (bi == BI_PUSH) {
+                require_argument(n, 1, type_info(t)->elem, "pushed value");
+                return TY_VOID;
+            }
+            t = type_info(t)->elem;
+            if (t != TY_INT && t != TY_FLOAT && t != TY_STRING)
+                compile_error(n->line, "cannot sort %s values", type_str(t));
             return TY_VOID;
         case BI_LEN:
-            t = argument(n, 0, TY_NONE);
-            if (t != TY_STRING && !is_array(t))
-                compile_error(n->line, "len expects a string or an array");
+            if (t != TY_STRING && !is_array(t) && !is_map(t))
+                compile_error(n->line, "len expects a string, array or map");
             return TY_INT;
+        case BI_HAS:
+        case BI_REMOVE:
+        case BI_KEYS:
+            if (!is_map(t)) compile_error(n->line, "'%s' needs a map", name);
+            if (bi == BI_KEYS) return type_array(type_info(t)->key);
+            require_argument(n, 1, type_info(t)->key, "key");
+            return TY_BOOL;
+        case BI_ABS:
+        case BI_MIN:
+        case BI_MAX:
+            if (t != TY_INT && t != TY_FLOAT) compile_error(n->line, "'%s' needs numbers", name);
+            if (bi != BI_ABS) require_argument(n, 1, t, "second argument");
+            return t;
         default:
-            t = argument(n, 0, TY_NONE);
             if (t != TY_INT && t != TY_FLOAT && t != TY_STRING)
                 compile_error(n->line, "cannot convert %s to a number", type_str(t));
             return bi == BI_INT ? TY_INT : TY_FLOAT;
@@ -215,6 +253,21 @@ static Type expr(Node *n, Type hint) {
             if (!elem) compile_error(n->line, "empty array needs a type, e.g. let a: [int] = [];");
             return n->type = type_array(elem);
         }
+        case N_MAP: {
+            Type key = hint && is_map(hint) ? type_info(hint)->key : TY_NONE;
+            Type value = hint && is_map(hint) ? type_info(hint)->elem : TY_NONE;
+            if (n->count / 2 > UINT16_MAX) compile_error(n->line, "map literal is too long");
+            for (int i = 0; i < n->count; i += 2) {
+                if (!key) key = value_of(n->items[i], TY_NONE);
+                else require(n->items[i], key, "map key");
+                if (!value) value = value_of(n->items[i + 1], TY_NONE);
+                else require(n->items[i + 1], value, "map value");
+            }
+            if (!key) compile_error(n->line, "empty map needs a type, e.g. let m: {string: int} = {};");
+            if (key != TY_INT && key != TY_STRING)
+                compile_error(n->line, "map keys must be int or string");
+            return n->type = type_map(key, value);
+        }
         case N_STRUCT: {
             Type t = n->declared;
             bool seen[MAX_FIELDS] = { false };
@@ -240,8 +293,8 @@ static Type expr(Node *n, Type hint) {
             return n->type = n->sym->type;
         case N_INDEX: {
             Type t = value_of(n->a, TY_NONE);
-            if (!is_array(t)) compile_error(n->line, "cannot index %s", type_str(t));
-            require(n->b, TY_INT, "index");
+            if (!is_array(t) && !is_map(t)) compile_error(n->line, "cannot index %s", type_str(t));
+            require(n->b, is_map(t) ? type_info(t)->key : TY_INT, "index");
             return n->type = type_info(t)->elem;
         }
         case N_ASSIGN: {
@@ -316,7 +369,8 @@ static void stmt(Node *n) {
         case N_FOR_IN: {
             begin_scope();
             Type t = value_of(n->a, TY_NONE);
-            if (!is_array(t)) compile_error(n->line, "'for in' needs an array");
+            if (is_map(t)) t = type_array(type_info(t)->key); /* loops over the keys */
+            else if (!is_array(t)) compile_error(n->line, "'for in' needs an array or a map");
             n->iter = declare(" it", 3, t, true, n->line);
             n->index = declare(" ix", 3, TY_INT, false, n->line);
             n->sym = declare(n->name, n->name_len, type_info(t)->elem, false, n->line);
@@ -384,8 +438,6 @@ Program check_program(Node *root) {
     for (int i = 0; i < root->count; i++) {
         Node *f = root->items[i];
         if (f->kind != N_FN) continue;
-        if (builtin_of(f->name, f->name_len))
-            compile_error(f->line, "'%.*s' is a built-in function", f->name_len, f->name);
         for (int j = 1; j < function_count; j++)
             if (same(f->name, f->name_len, functions[j]->name, functions[j]->name_len))
                 compile_error(f->line, "function '%.*s' is already defined", f->name_len, f->name);

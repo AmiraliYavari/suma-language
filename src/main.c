@@ -6,22 +6,6 @@
 __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int codepage);
 #endif
 
-static char *read_file(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) { fprintf(stderr, "suma: cannot open '%s'\n", path); exit(66); }
-    size_t cap = 4096, len = 0;
-    char *buf = xmalloc(cap);
-    size_t n;
-    while ((n = fread(buf + len, 1, cap - len - 1, f)) > 0) {
-        len += n;
-        if (len + 1 == cap) buf = xrealloc(buf, cap *= 2);
-    }
-    if (ferror(f)) { fprintf(stderr, "suma: cannot read '%s'\n", path); exit(74); }
-    fclose(f);
-    buf[len] = '\0';
-    return buf;
-}
-
 int main(int argc, char **argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(65001); /* UTF-8, so Persian text prints correctly */
@@ -30,12 +14,14 @@ int main(int argc, char **argv) {
         puts("Suma " SUMA_VERSION);
         return 0;
     }
-    if (argc != 2) {
-        fputs("usage: suma <file.suma>\n", stderr);
+    if (argc < 2) {
+        fputs("usage: suma <file.suma> [arguments...]\n", stderr);
         return 64;
     }
     char *source = read_file(argv[1]);
-    Program program = check_program(parse_program(source));
+    if (!source) { fprintf(stderr, "suma: cannot open '%s'\n", argv[1]); return 66; }
+    builtins_set_args(argc - 2, argv + 2);
+    Program program = check_program(parse_program(source, argv[1]));
     Module module = compile_program(program);
     return vm_run(&module);
 }

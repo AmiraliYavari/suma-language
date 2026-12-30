@@ -3,6 +3,35 @@
 #include <errno.h>
 #include <stdarg.h>
 
+#define MAX_FILES 256
+static char *files[MAX_FILES];
+static int file_count;
+
+/* "line 3" for the main file, "lib.suma line 3" for imports */
+const char *location(int line) {
+    static char buf[600];
+    int file = line >> 20;
+    if (file) snprintf(buf, sizeof buf, "%s line %d", files[file], line & 0xfffff);
+    else snprintf(buf, sizeof buf, "line %d", line);
+    return buf;
+}
+
+char *read_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    size_t cap = 4096, len = 0, n;
+    char *buf = xmalloc(cap);
+    while ((n = fread(buf + len, 1, cap - len - 1, f)) > 0) {
+        len += n;
+        if (len + 1 == cap) buf = xrealloc(buf, cap *= 2);
+    }
+    bool failed = ferror(f) != 0;
+    fclose(f);
+    if (failed) { free(buf); return NULL; }
+    buf[len] = '\0';
+    return buf;
+}
+
 #define MAX_DEPTH 500
 
 static Token tok, prev;
@@ -12,7 +41,7 @@ static Node *pending; /* a variable that was read ahead */
 void compile_error(int line, const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    fprintf(stderr, "[line %d] error: ", line);
+    fprintf(stderr, "[%s] error: ", location(line));
     vfprintf(stderr, fmt, args);
     fputc('\n', stderr);
     va_end(args);
@@ -118,6 +147,17 @@ static Node *primary(void) {
             }
             expect(T_RBRACE, "'}' after struct fields");
         }
+        return n;
+    }
+    if (accept(T_LBRACE)) { /* map literal: {"a": 1} */
+        Node *n = node(N_MAP, prev.line);
+        while (tok.type != T_RBRACE) {
+            push_item(n, expression());
+            expect(T_COLON, "':' between key and value");
+            push_item(n, expression());
+            if (!accept(T_COMMA)) break;
+        }
+        expect(T_RBRACE, "'}' after map entries");
         return n;
     }
     if (accept(T_LBRACKET)) {
@@ -241,6 +281,18 @@ static Type type_name(void) {
         if (elem == TY_VOID) compile_error(prev.line, "an array cannot hold void");
         expect(T_RBRACKET, "']' in array type");
         return type_array(elem);
+    }
+    if (accept(T_LBRACE)) { /* map type: {string: int} */
+        enter();
+        Type key = type_name();
+        if (key != TY_INT && key != TY_STRING)
+            compile_error(prev.line, "map keys must be int or string");
+        expect(T_COLON, "':' in map type");
+        Type value = type_name();
+        depth--;
+        if (value == TY_VOID) compile_error(prev.line, "a map cannot hold void");
+        expect(T_RBRACE, "'}' in map type");
+        return type_map(key, value);
     }
     expect(T_IDENT, "a type name");
     for (Type t = TY_VOID; t < TY_PRIMITIVES; t++)
@@ -431,14 +483,53 @@ static Node *function(void) {
     return n;
 }
 
-Node *parse_program(const char *source) {
-    lexer_init(source);
-    depth = 0;
+static void parse_file(Node *root, int file, const char *source);
+
+/* import "path.suma"; is resolved next to the importing file, once per file */
+static void import(Node *root) {
+    int line = prev.line;
+    expect(T_STRING, "a file name after import");
+    Node *name = string_literal();
+    expect(T_SEMI, "';' after import");
+    const char *from = files[line >> 20];
+    const char *slash = strrchr(from, '/');
+    const char *back = strrchr(from, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+    int dir = slash && name->sval[0] != '/' ? (int)(slash - from + 1) : 0;
+    char *path = xmalloc((size_t)dir + name->sval_len + 1);
+    memcpy(path, from, dir);
+    memcpy(path + dir, name->sval, name->sval_len);
+    path[dir + name->sval_len] = '\0';
+    for (int i = 0; i < file_count; i++)
+        if (strcmp(files[i], path) == 0) return;
+    if (file_count == MAX_FILES) compile_error(line, "too many imported files");
+    char *source = read_file(path);
+    if (!source) compile_error(line, "cannot import '%s'", path);
+    files[file_count] = path;
+
+    LexerState lexer = lexer_save();
+    Token saved_tok = tok, saved_prev = prev;
+    parse_file(root, file_count++, source);
+    lexer_restore(lexer);
+    tok = saved_tok;
+    prev = saved_prev;
+}
+
+static void parse_file(Node *root, int file, const char *source) {
+    lexer_init(source, file);
     advance();
-    Node *root = node(N_BLOCK, 1);
     while (tok.type != T_EOF) {
         if (accept(T_STRUCT)) struct_decl();
+        else if (accept(T_IMPORT)) import(root);
         else push_item(root, accept(T_FN) ? function() : statement());
     }
+}
+
+Node *parse_program(const char *source, const char *path) {
+    files[0] = (char *)path;
+    file_count = 1;
+    depth = 0;
+    Node *root = node(N_BLOCK, 1);
+    parse_file(root, 0, source);
     return root;
 }

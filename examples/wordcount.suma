@@ -1,0 +1,9 @@
+let text = "the quick fox jumps over the lazy dog the end";
+let counts: {string: int} = {};
+for (word in text.split(" ")) {
+    if (!counts.has(word)) { counts[word] = 0; }
+    counts[word] += 1;
+}
+for (word in counts) {
+    if (counts[word] > 1) { print(word, counts[word]); }
+}

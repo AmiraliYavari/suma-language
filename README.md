@@ -6,7 +6,7 @@
 
 A small, statically typed programming language, written from scratch in C.
 
-![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Version](https://img.shields.io/badge/version-0.4.0-blue)
 ![Language](https://img.shields.io/badge/written%20in-C11-555555)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
@@ -149,6 +149,36 @@ print(acc);
 
 All fields must be given when a struct is created. Structs are references, and `==` compares identity.
 
+### Maps
+
+```suma
+let ages = {"Sara": 30};
+ages["Ali"] = 25;
+if (ages.has("Sara")) { print(ages["Sara"]); }
+for (name in ages) { print(name, ages[name]); }
+```
+
+Keys are `int` or `string`. Entries keep their insertion order.
+
+### Imports
+
+```text
+import "lib/geometry.suma";
+```
+
+Paths are relative to the importing file, and each file is loaded once.
+
+### Standard Library
+
+| Area | Functions |
+|---|---|
+| Math | `sqrt` `pow` `floor` `ceil` `abs` `min` `max` `random` |
+| Strings | `substr` `find` `split` `join` `upper` `lower` `trim` `replace` `chr` `ord` |
+| Collections | `push` `pop` `sort` `range` `has` `keys` `remove` `len` |
+| System | `input` `args` `read_file` `write_file` `clock` `exit` `assert` |
+
+`upper` and `lower` change ASCII letters only.
+
 ## How It Works
 
 ```text
@@ -168,7 +198,7 @@ source → Lexer → Parser → Type Checker → Bytecode Compiler → Virtual M
 - [x] **0.1** Core language, type checker, VM, garbage collector
 - [x] **0.2** Arrays, maps, `for in`
 - [x] **0.3** Structs and methods
-- [ ] **0.4** Modules and standard library
+- [x] **0.4** Modules and standard library
 - [ ] **0.5** Closures and generics
 - [ ] **Later** REPL, optimizer, JIT
 
