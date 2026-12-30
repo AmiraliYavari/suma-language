@@ -1,0 +1,30 @@
+fn fib(n: int): int {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn greet(who: string): string {
+    return "Hello, " + who + "!";
+}
+
+print(greet("World"));
+
+for (let i = 1; i <= 15; i += 1) {
+    if (i % 15 == 0) { print("FizzBuzz"); }
+    else if (i % 3 == 0) { print("Fizz"); }
+    else if (i % 5 == 0) { print("Buzz"); }
+    else { print(i); }
+}
+
+let k = 0;
+while (true) {
+    k += 1;
+    if (k == 2) { continue; }
+    if (k > 4) { break; }
+    print("k = " + str(k));
+}
+
+let start = clock();
+print("fib(30) =", fib(30));
+print("seconds:", clock() - start);
+print("len:", len("سلام"), int("42") + 1, true && !false || false);

@@ -1,0 +1,7 @@
+// اولین برنامه به زبان Suma
+let name = "Suma";
+print("سلام از", name);
+
+const year: int = 2026;
+let pi = 3.14;
+print("year =", year, "area =", pi * float(10 * 10));
