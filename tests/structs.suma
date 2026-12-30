@@ -1,0 +1,15 @@
+struct Vec { x: float, y: float }
+struct Player { name: string, pos: Vec, items: [string] }
+
+fn Vec.add(self, o: Vec): Vec { return Vec { x: self.x + o.x, y: self.y + o.y }; }
+fn Player.move(self, d: Vec) { self.pos = self.pos.add(d); }
+
+let p = Player { pos: Vec { x: 0.0, y: 0.0 }, name: "Ava", items: [] };
+p.move(Vec { x: 1.5, y: 2.0 });
+p.pos.x += 1.0;
+p.items.push("key");
+print(p);
+print(p.pos.add(p.pos).add(p.pos).x, p.items.len(), p == p);
+let all: [Player] = [];
+for (i in range(0, 500)) { all.push(Player { name: str(i), pos: Vec { x: float(i), y: 0.0 }, items: ["a"] }); }
+print(all[499].name, all[499].pos);

@@ -1,0 +1,2 @@
+struct A { x: int, y: int }
+let a = A { x: 1 };

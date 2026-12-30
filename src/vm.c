@@ -137,6 +137,29 @@ int vm_run(Module *module) {
                 push(obj_v(a));
                 break;
             }
+            case OP_STRUCT: {
+                Type t = READ16();
+                vm_collect();
+                ObjArray *s = array_new();
+                s->obj.kind = O_STRUCT;
+                s->type = t;
+                Value nil = {0};
+                for (int i = 0; i < type_info(t)->field_count; i++) array_push(s, nil);
+                push(obj_v(s));
+                break;
+            }
+            case OP_GET_FIELD: {
+                int i = READ();
+                sp[-1] = AS_ARRAY(sp[-1])->items[i];
+                break;
+            }
+            case OP_SET_FIELD: {
+                int i = READ();
+                Value x = pop(), s = pop();
+                AS_ARRAY(s)->items[i] = x;
+                push(x);
+                break;
+            }
             case OP_GET_INDEX: {
                 Value i = pop(), a = pop();
                 push(*element(a, i));

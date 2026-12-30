@@ -34,6 +34,7 @@ ObjArray *array_new(void) {
     ObjArray *a = object_new(sizeof(ObjArray), O_ARRAY);
     a->items = NULL;
     a->count = a->capacity = 0;
+    a->type = TY_NONE;
     return a;
 }
 
@@ -93,6 +94,18 @@ static void format(Buffer *b, Value v, int depth) {
                 if (depth) text(b, "\"");
             } else if (depth > 8) {
                 text(b, "...");
+            } else if (v.as.o->kind == O_STRUCT) {
+                ObjArray *a = AS_ARRAY(v);
+                TypeInfo *info = type_info(a->type);
+                text(b, type_str(a->type));
+                text(b, " { ");
+                for (int i = 0; i < a->count; i++) {
+                    if (i) text(b, ", ");
+                    buffer_add(b, info->field_names[i], info->field_lens[i]);
+                    text(b, ": ");
+                    format(b, a->items[i], depth + 1);
+                }
+                text(b, " }");
             } else {
                 ObjArray *a = AS_ARRAY(v);
                 text(b, "[");
@@ -127,7 +140,7 @@ void gc_mark(Value v) {
 void gc_sweep(void) {
     while (gray_count) {
         Obj *o = gray[--gray_count];
-        if (o->kind == O_ARRAY) {
+        if (o->kind != O_STRING) {
             ObjArray *a = (ObjArray *)o;
             for (int i = 0; i < a->count; i++) gc_mark(a->items[i]);
         }
@@ -137,7 +150,7 @@ void gc_sweep(void) {
         Obj *o = *link;
         if (o->marked) { o->marked = false; link = &o->next; continue; }
         *link = o->next;
-        if (o->kind == O_ARRAY) {
+        if (o->kind != O_STRING) {
             ObjArray *a = (ObjArray *)o;
             allocated -= sizeof(ObjArray) + sizeof(Value) * (size_t)a->capacity;
             free(a->items);

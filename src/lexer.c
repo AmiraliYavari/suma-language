@@ -43,7 +43,7 @@ static void skip_space(void) {
 
 static TokenType keyword(const char *s, int n) {
     static const struct { const char *word; TokenType type; } words[] = {
-        {"let", T_LET}, {"const", T_CONST}, {"fn", T_FN}, {"return", T_RETURN},
+        {"let", T_LET}, {"const", T_CONST}, {"fn", T_FN}, {"struct", T_STRUCT}, {"return", T_RETURN},
         {"if", T_IF}, {"else", T_ELSE}, {"while", T_WHILE}, {"for", T_FOR}, {"in", T_IN},
         {"break", T_BREAK}, {"continue", T_CONTINUE},
         {"true", T_TRUE}, {"false", T_FALSE},

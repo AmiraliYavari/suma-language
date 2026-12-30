@@ -6,7 +6,7 @@
 
 A small, statically typed programming language, written from scratch in C.
 
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 ![Language](https://img.shields.io/badge/written%20in-C11-555555)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
@@ -135,6 +135,20 @@ for (i in range(0, 3)) { print(i); }
 
 Arrays are references: assigning one to another variable does not copy it. `const` prevents rebinding, not changing elements.
 
+### Structs and Methods
+
+```suma
+struct Account { owner: string, balance: int }
+
+fn Account.deposit(self, amount: int) { self.balance += amount; }
+
+let acc = Account { owner: "Sara", balance: 100 };
+acc.deposit(50);
+print(acc);
+```
+
+All fields must be given when a struct is created. Structs are references, and `==` compares identity.
+
 ## How It Works
 
 ```text
@@ -153,7 +167,7 @@ source → Lexer → Parser → Type Checker → Bytecode Compiler → Virtual M
 
 - [x] **0.1** Core language, type checker, VM, garbage collector
 - [x] **0.2** Arrays, maps, `for in`
-- [ ] **0.3** Structs and methods
+- [x] **0.3** Structs and methods
 - [ ] **0.4** Modules and standard library
 - [ ] **0.5** Closures and generics
 - [ ] **Later** REPL, optimizer, JIT

@@ -8,14 +8,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SUMA_VERSION "0.2.0"
+#define SUMA_VERSION "0.3.0"
 #define MAX_LOCALS 256
 #define MAX_PARAMS 32
+#define MAX_FIELDS 64
 
 /* ---------- Tokens ---------- */
 typedef enum {
     T_EOF, T_IDENT, T_INT, T_FLOAT, T_STRING,
-    T_LET, T_CONST, T_FN, T_RETURN, T_IF, T_ELSE, T_WHILE, T_FOR, T_IN,
+    T_LET, T_CONST, T_FN, T_STRUCT, T_RETURN, T_IF, T_ELSE, T_WHILE, T_FOR, T_IN,
     T_BREAK, T_CONTINUE, T_TRUE, T_FALSE,
     T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_LBRACKET, T_RBRACKET,
     T_COMMA, T_DOT, T_SEMI, T_COLON,
@@ -37,20 +38,31 @@ Token lexer_next(void);
 /* ---------- Types (interned: equal types have equal ids) ---------- */
 typedef int Type;
 enum { TY_NONE, TY_VOID, TY_INT, TY_FLOAT, TY_BOOL, TY_STRING, TY_PRIMITIVES };
-typedef enum { K_PRIMITIVE, K_ARRAY } TypeKind;
+typedef enum { K_PRIMITIVE, K_ARRAY, K_STRUCT } TypeKind;
 typedef struct {
     TypeKind kind;
     Type elem;
+    const char *name;                 /* struct name */
+    int name_len;
+    const char *field_names[MAX_FIELDS];
+    int field_lens[MAX_FIELDS];
+    Type field_types[MAX_FIELDS];
+    int field_count;
+    bool defined;
+    int line;
 } TypeInfo;
 
 TypeInfo *type_info(Type t);
 Type type_array(Type elem);
 bool is_array(Type t);
+bool is_struct(Type t);
+Type type_struct(const char *name, int len, int line);
+int type_count(void);
 const char *type_str(Type t);
 
 /* ---------- AST ---------- */
 typedef enum {
-    N_INT, N_FLOAT, N_BOOL, N_STRING, N_ARRAY, N_VAR, N_INDEX, N_ASSIGN,
+    N_INT, N_FLOAT, N_BOOL, N_STRING, N_ARRAY, N_STRUCT, N_VAR, N_INDEX, N_FIELD, N_ASSIGN,
     N_UNARY, N_BINARY, N_LOGICAL, N_CALL,
     N_LET, N_EXPR, N_BLOCK, N_IF, N_WHILE, N_FOR, N_FOR_IN, N_BREAK,
     N_CONTINUE, N_RETURN, N_FN
@@ -103,7 +115,7 @@ typedef enum { BI_PRINT, BI_STR, BI_INT, BI_FLOAT, BI_LEN, BI_CLOCK,
 extern const char *const builtin_names[BI_COUNT];
 
 /* ---------- Values and heap objects ---------- */
-typedef enum { O_STRING, O_ARRAY } ObjKind;
+typedef enum { O_STRING, O_ARRAY, O_STRUCT } ObjKind;
 typedef struct Obj {
     struct Obj *next;
     ObjKind kind;
@@ -126,6 +138,7 @@ typedef struct {
     Obj obj;
     Value *items;
     int count, capacity;
+    Type type; /* structs only */
 } ObjArray;
 
 #define AS_STRING(v) ((ObjString *)(v).as.o)
@@ -159,7 +172,7 @@ typedef enum {
     OP_CONCAT, OP_NOT, OP_EQ, OP_NE,
     OP_LT_I, OP_LE_I, OP_GT_I, OP_GE_I,
     OP_LT_F, OP_LE_F, OP_GT_F, OP_GE_F,
-    OP_ARRAY, OP_GET_INDEX, OP_SET_INDEX,
+    OP_ARRAY, OP_GET_INDEX, OP_SET_INDEX, OP_STRUCT, OP_GET_FIELD, OP_SET_FIELD,
     OP_JUMP, OP_JUMP_IF_FALSE, OP_LOOP,
     OP_CALL, OP_BUILTIN, OP_RETURN
 } OpCode;

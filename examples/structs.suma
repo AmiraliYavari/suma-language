@@ -1,0 +1,11 @@
+struct Account { owner: string, balance: int }
+
+fn Account.deposit(self, amount: int) { self.balance += amount; }
+fn Account.describe(self): string {
+    return self.owner + ": " + str(self.balance);
+}
+
+let acc = Account { owner: "Sara", balance: 100 };
+acc.deposit(50);
+print(acc.describe());
+print(acc);

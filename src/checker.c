@@ -85,6 +85,18 @@ static void end_scope(void) {
     while (ctx->count > 0 && ctx->locals[ctx->count - 1]->depth > ctx->scope) ctx->count--;
 }
 
+/* the receiver of a.f() is checked once, before the callee is chosen */
+static Type argument(Node *call, int i, Type hint) {
+    if (i == 0 && call->op == T_DOT) return call->items[0]->type;
+    return value_of(call->items[i], hint);
+}
+
+static void require_argument(Node *call, int i, Type want, const char *what) {
+    Type got = argument(call, i, want);
+    if (got != want)
+        compile_error(call->line, "%s must be %s, got %s", what, type_str(want), type_str(got));
+}
+
 static Type builtin(Node *n, Type hint) {
     Builtin bi = (Builtin)(n->builtin - 1);
     static const int arity[BI_COUNT] = { -1, 1, 1, 1, 1, 0, 2, 1, 2 };
@@ -94,49 +106,74 @@ static Type builtin(Node *n, Type hint) {
     Type t;
     switch (bi) {
         case BI_PRINT:
-            for (int i = 0; i < n->count; i++) value_of(n->items[i], TY_NONE);
+            for (int i = 0; i < n->count; i++) argument(n, i, TY_NONE);
             return TY_VOID;
         case BI_CLOCK: return TY_FLOAT;
-        case BI_STR: value_of(n->items[0], TY_NONE); return TY_STRING;
+        case BI_STR: argument(n, 0, TY_NONE); return TY_STRING;
         case BI_RANGE:
-            require(n->items[0], TY_INT, "range start");
-            require(n->items[1], TY_INT, "range end");
+            require_argument(n, 0, TY_INT, "range start");
+            require_argument(n, 1, TY_INT, "range end");
             return type_array(TY_INT);
         case BI_PUSH:
         case BI_POP:
-            t = value_of(n->items[0], bi == BI_POP && hint ? type_array(hint) : TY_NONE);
+            t = argument(n, 0, bi == BI_POP && hint ? type_array(hint) : TY_NONE);
             if (!is_array(t)) compile_error(n->line, "'%.*s' needs an array", n->name_len, n->name);
             if (bi == BI_POP) return type_info(t)->elem;
-            require(n->items[1], type_info(t)->elem, "pushed value");
+            require_argument(n, 1, type_info(t)->elem, "pushed value");
             return TY_VOID;
         case BI_LEN:
-            t = value_of(n->items[0], TY_NONE);
+            t = argument(n, 0, TY_NONE);
             if (t != TY_STRING && !is_array(t))
                 compile_error(n->line, "len expects a string or an array");
             return TY_INT;
         default:
-            t = value_of(n->items[0], TY_NONE);
+            t = argument(n, 0, TY_NONE);
             if (t != TY_INT && t != TY_FLOAT && t != TY_STRING)
                 compile_error(n->line, "cannot convert %s to a number", type_str(t));
             return bi == BI_INT ? TY_INT : TY_FLOAT;
     }
 }
 
+static int find_function(const char *name, int len) {
+    for (int i = 1; i < function_count; i++)
+        if (same(name, len, functions[i]->name, functions[i]->name_len)) return i;
+    return 0;
+}
+
 static Type call(Node *n, Type hint) {
-    for (int i = 1; i < function_count; i++) {
-        Node *f = functions[i];
-        if (!same(n->name, n->name_len, f->name, f->name_len)) continue;
+    int found = 0;
+    if (n->op == T_DOT) {
+        Type receiver = value_of(n->items[0], TY_NONE);
+        if (is_struct(receiver)) {
+            char full[256];
+            int len = snprintf(full, sizeof full, "%s.%.*s", type_str(receiver),
+                               n->name_len, n->name);
+            if (len < (int)sizeof full) found = find_function(full, len);
+        }
+    }
+    if (!found) found = find_function(n->name, n->name_len);
+    if (found) {
+        Node *f = functions[found];
         if (n->count != f->count)
             compile_error(n->line, "'%.*s' expects %d argument(s), got %d",
                           n->name_len, n->name, f->count, n->count);
-        for (int j = 0; j < n->count; j++) require(n->items[j], f->items[j]->declared, "argument");
-        n->slot = i;
+        for (int j = 0; j < n->count; j++)
+            require_argument(n, j, f->items[j]->declared, "argument");
+        n->slot = found;
         return f->declared;
     }
     n->builtin = builtin_of(n->name, n->name_len);
     if (n->builtin) return builtin(n, hint);
     compile_error(n->line, "undefined function '%.*s'", n->name_len, n->name);
     return TY_NONE;
+}
+
+static int find_field(Type t, Node *n) {
+    TypeInfo *info = type_info(t);
+    for (int i = 0; i < info->field_count; i++)
+        if (same(n->name, n->name_len, info->field_names[i], info->field_lens[i])) return i;
+    compile_error(n->line, "%s has no field '%.*s'", type_str(t), n->name_len, n->name);
+    return 0;
 }
 
 static Type binary_type(Node *n, TokenType op, Type a, Type b) {
@@ -177,6 +214,26 @@ static Type expr(Node *n, Type hint) {
             }
             if (!elem) compile_error(n->line, "empty array needs a type, e.g. let a: [int] = [];");
             return n->type = type_array(elem);
+        }
+        case N_STRUCT: {
+            Type t = n->declared;
+            bool seen[MAX_FIELDS] = { false };
+            for (int i = 0; i < n->count; i++) {
+                Node *f = n->items[i];
+                f->slot = find_field(t, f);
+                if (seen[f->slot]) compile_error(f->line, "field given twice");
+                seen[f->slot] = true;
+                require(f->a, type_info(t)->field_types[f->slot], "field value");
+            }
+            if (n->count != type_info(t)->field_count)
+                compile_error(n->line, "all fields of %s must be given", type_str(t));
+            return n->type = t;
+        }
+        case N_FIELD: {
+            Type t = value_of(n->a, TY_NONE);
+            if (!is_struct(t)) compile_error(n->line, "%s has no fields", type_str(t));
+            n->slot = find_field(t, n);
+            return n->type = type_info(t)->field_types[n->slot];
         }
         case N_VAR:
             n->sym = lookup(n);
@@ -309,6 +366,10 @@ static void check_function(Node *f) {
 }
 
 Program check_program(Node *root) {
+    for (Type t = TY_PRIMITIVES; t < type_count(); t++)
+        if (is_struct(t) && !type_info(t)->defined)
+            compile_error(type_info(t)->line, "unknown type '%s'", type_str(t));
+
     Node *script = xmalloc(sizeof *script);
     memset(script, 0, sizeof *script);
     script->kind = N_FN;

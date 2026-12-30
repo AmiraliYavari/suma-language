@@ -93,6 +93,15 @@ static void assign(Node *n) {
         gen(n->b);
         if (compound) arithmetic(n->op, n->type, n->line);
         variable(target->sym, true, n->line);
+    } else if (target->kind == N_FIELD) {
+        gen(target->a);
+        if (compound) {
+            emit(OP_DUP, n->line);
+            emit(OP_GET_FIELD, n->line); emit(target->slot, n->line);
+        }
+        gen(n->b);
+        if (compound) arithmetic(n->op, n->type, n->line);
+        emit(OP_SET_FIELD, n->line); emit(target->slot, n->line);
     } else { /* a[i] op= v evaluates a and i once */
         gen(target->a);
         gen(target->b);
@@ -179,6 +188,17 @@ static void gen(Node *n) {
             emit(OP_ARRAY, n->line);
             emit16(n->count, n->line);
             break;
+        case N_STRUCT:
+            emit(OP_STRUCT, n->line);
+            emit16(n->type, n->line);
+            for (int i = 0; i < n->count; i++) {
+                emit(OP_DUP, n->line);
+                gen(n->items[i]->a);
+                emit(OP_SET_FIELD, n->line); emit(n->items[i]->slot, n->line);
+                emit(OP_POP, n->line);
+            }
+            break;
+        case N_FIELD: gen(n->a); emit(OP_GET_FIELD, n->line); emit(n->slot, n->line); break;
         case N_INDEX: gen(n->a); gen(n->b); emit(OP_GET_INDEX, n->line); break;
         case N_UNARY:
             gen(n->a);

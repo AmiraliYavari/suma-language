@@ -3,6 +3,12 @@
 All notable changes to Suma are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- Structs: `struct Name { field: type }`, struct literals, field access and assignment.
+- Methods: `fn Name.method(self, ...)`, called as `value.method(...)`.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

@@ -103,6 +103,21 @@ static Node *primary(void) {
         Node *n = node(N_VAR, prev.line);
         n->name = prev.start;
         n->name_len = prev.length;
+        if (accept(T_LBRACE)) { /* struct literal: Point { x: 1, y: 2 } */
+            n->kind = N_STRUCT;
+            n->declared = type_struct(n->name, n->name_len, n->line);
+            while (tok.type != T_RBRACE) {
+                expect(T_IDENT, "a field name");
+                Node *f = node(N_FIELD, prev.line);
+                f->name = prev.start;
+                f->name_len = prev.length;
+                expect(T_COLON, "':' after the field name");
+                f->a = expression();
+                push_item(n, f);
+                if (!accept(T_COMMA)) break;
+            }
+            expect(T_RBRACE, "'}' after struct fields");
+        }
         return n;
     }
     if (accept(T_LBRACKET)) {
@@ -143,15 +158,18 @@ static Node *postfix(void) {
             i->b = expression();
             expect(T_RBRACKET, "']' after index");
             n = i;
-        } else if (accept(T_DOT)) { /* a.f(x) is f(a, x) */
-            expect(T_IDENT, "a method name after '.'");
-            Node *call = node(N_CALL, prev.line);
-            call->name = prev.start;
-            call->name_len = prev.length;
-            push_item(call, n);
-            expect(T_LPAREN, "'(' after method name");
-            arguments(call);
-            n = call;
+        } else if (accept(T_DOT)) { /* a.field, or a.method(x) */
+            expect(T_IDENT, "a name after '.'");
+            Node *m = node(N_FIELD, prev.line);
+            m->name = prev.start;
+            m->name_len = prev.length;
+            if (accept(T_LPAREN)) {
+                m->kind = N_CALL;
+                m->op = T_DOT;
+                push_item(m, n);
+                arguments(m);
+            } else m->a = n;
+            n = m;
         } else return n;
         if (++chain > MAX_DEPTH) compile_error(prev.line, "expression chain is too long");
     }
@@ -202,7 +220,7 @@ static Node *expression(void) {
     if (tok.type == T_ASSIGN || (tok.type >= T_PLUS_EQ && tok.type <= T_SLASH_EQ)) {
         advance();
         TokenType op = prev.type;
-        if (left->kind != N_VAR && left->kind != N_INDEX)
+        if (left->kind != N_VAR && left->kind != N_INDEX && left->kind != N_FIELD)
             compile_error(prev.line, "invalid assignment target");
         Node *n = node(N_ASSIGN, prev.line);
         n->op = op == T_PLUS_EQ ? T_PLUS : op == T_MINUS_EQ ? T_MINUS
@@ -229,8 +247,7 @@ static Type type_name(void) {
         if ((int)strlen(type_str(t)) == prev.length &&
             memcmp(type_str(t), prev.start, prev.length) == 0)
             return t;
-    compile_error(prev.line, "unknown type '%.*s'", prev.length, prev.start);
-    return TY_NONE;
+    return type_struct(prev.start, prev.length, prev.line);
 }
 
 static Node *var_decl(void) {
@@ -340,12 +357,61 @@ static Node *statement(void) {
     return n;
 }
 
+static void struct_decl(void) {
+    expect(T_IDENT, "a struct name");
+    Type t = type_struct(prev.start, prev.length, prev.line);
+    if (type_info(t)->defined)
+        compile_error(prev.line, "struct '%.*s' is already defined", prev.length, prev.start);
+    type_info(t)->defined = true;
+    expect(T_LBRACE, "'{'");
+    while (tok.type != T_RBRACE) {
+        expect(T_IDENT, "a field name");
+        Token name = prev;
+        expect(T_COLON, "':' and a type after the field name");
+        Type ft = type_name(); /* may grow the type table */
+        TypeInfo *info = type_info(t);
+        if (ft == TY_VOID) compile_error(name.line, "a field cannot be void");
+        if (ft == t) compile_error(name.line, "a struct cannot contain itself; use an array");
+        if (info->field_count == MAX_FIELDS) compile_error(name.line, "too many fields");
+        for (int i = 0; i < info->field_count; i++)
+            if (info->field_lens[i] == name.length &&
+                memcmp(info->field_names[i], name.start, name.length) == 0)
+                compile_error(name.line, "duplicate field '%.*s'", name.length, name.start);
+        info->field_names[info->field_count] = name.start;
+        info->field_lens[info->field_count] = name.length;
+        info->field_types[info->field_count++] = ft;
+        if (!accept(T_COMMA) && !accept(T_SEMI)) break;
+    }
+    expect(T_RBRACE, "'}' after struct fields");
+}
+
 static Node *function(void) {
     Node *n = node(N_FN, prev.line);
     expect(T_IDENT, "a function name");
     n->name = prev.start;
     n->name_len = prev.length;
+    Type receiver = TY_NONE;
+    if (accept(T_DOT)) { /* fn Type.method(self, ...) */
+        receiver = type_struct(n->name, n->name_len, n->line);
+        expect(T_IDENT, "a method name");
+        size_t len = (size_t)n->name_len + 1 + prev.length;
+        char *full = xmalloc(len + 1);
+        snprintf(full, len + 1, "%.*s.%.*s", n->name_len, n->name, prev.length, prev.start);
+        n->name = full;
+        n->name_len = (int)len;
+    }
     expect(T_LPAREN, "'('");
+    if (receiver) {
+        expect(T_IDENT, "'self' as the first parameter");
+        if (prev.length != 4 || memcmp(prev.start, "self", 4) != 0)
+            compile_error(prev.line, "the first parameter of a method must be 'self'");
+        Node *p = node(N_VAR, prev.line);
+        p->name = prev.start;
+        p->name_len = prev.length;
+        p->declared = receiver;
+        push_item(n, p);
+        if (tok.type != T_RPAREN) expect(T_COMMA, "',' or ')'");
+    }
     if (tok.type != T_RPAREN) {
         do {
             expect(T_IDENT, "a parameter name");
@@ -370,7 +436,9 @@ Node *parse_program(const char *source) {
     depth = 0;
     advance();
     Node *root = node(N_BLOCK, 1);
-    while (tok.type != T_EOF)
-        push_item(root, accept(T_FN) ? function() : statement());
+    while (tok.type != T_EOF) {
+        if (accept(T_STRUCT)) struct_decl();
+        else push_item(root, accept(T_FN) ? function() : statement());
+    }
     return root;
 }
