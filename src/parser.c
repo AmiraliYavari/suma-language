@@ -7,6 +7,7 @@
 
 static Token tok, prev;
 static int depth;
+static Node *pending; /* a variable that was read ahead */
 
 void compile_error(int line, const char *fmt, ...) {
     va_list args;
@@ -57,6 +58,7 @@ static void enter(void) {
 
 static Node *expression(void);
 static Node *statement(void);
+static Node *expression_after(Token name);
 static Node *block(void);
 
 static Node *string_literal(void) {
@@ -78,6 +80,7 @@ static Node *string_literal(void) {
 }
 
 static Node *primary(void) {
+    if (pending) { Node *n = pending; pending = NULL; return n; }
     if (accept(T_INT)) {
         Node *n = node(N_INT, prev.line);
         errno = 0;
@@ -97,16 +100,18 @@ static Node *primary(void) {
     }
     if (accept(T_STRING)) return string_literal();
     if (accept(T_IDENT)) {
-        Token name = prev;
-        Node *n = node(N_VAR, name.line);
-        n->name = name.start;
-        n->name_len = name.length;
-        if (accept(T_LPAREN)) {
-            n->kind = N_CALL;
-            if (tok.type != T_RPAREN)
-                do push_item(n, expression()); while (accept(T_COMMA));
-            expect(T_RPAREN, "')' after arguments");
+        Node *n = node(N_VAR, prev.line);
+        n->name = prev.start;
+        n->name_len = prev.length;
+        return n;
+    }
+    if (accept(T_LBRACKET)) {
+        Node *n = node(N_ARRAY, prev.line);
+        while (tok.type != T_RBRACKET) {
+            push_item(n, expression());
+            if (!accept(T_COMMA)) break;
         }
+        expect(T_RBRACKET, "']' after array elements");
         return n;
     }
     if (accept(T_LPAREN)) {
@@ -116,6 +121,40 @@ static Node *primary(void) {
     }
     compile_error(tok.line, "expected an expression");
     return NULL;
+}
+
+static void arguments(Node *call) {
+    if (tok.type != T_RPAREN)
+        do push_item(call, expression()); while (accept(T_COMMA));
+    expect(T_RPAREN, "')' after arguments");
+}
+
+static Node *postfix(void) {
+    Node *n = primary();
+    int chain = 0;
+    for (;;) {
+        if (accept(T_LPAREN)) {
+            if (n->kind != N_VAR) compile_error(prev.line, "only functions can be called");
+            n->kind = N_CALL;
+            arguments(n);
+        } else if (accept(T_LBRACKET)) {
+            Node *i = node(N_INDEX, prev.line);
+            i->a = n;
+            i->b = expression();
+            expect(T_RBRACKET, "']' after index");
+            n = i;
+        } else if (accept(T_DOT)) { /* a.f(x) is f(a, x) */
+            expect(T_IDENT, "a method name after '.'");
+            Node *call = node(N_CALL, prev.line);
+            call->name = prev.start;
+            call->name_len = prev.length;
+            push_item(call, n);
+            expect(T_LPAREN, "'(' after method name");
+            arguments(call);
+            n = call;
+        } else return n;
+        if (++chain > MAX_DEPTH) compile_error(prev.line, "expression chain is too long");
+    }
 }
 
 static Node *unary(void) {
@@ -128,7 +167,7 @@ static Node *unary(void) {
         depth--;
         return n;
     }
-    return primary();
+    return postfix();
 }
 
 static int precedence(TokenType t) {
@@ -163,44 +202,41 @@ static Node *expression(void) {
     if (tok.type == T_ASSIGN || (tok.type >= T_PLUS_EQ && tok.type <= T_SLASH_EQ)) {
         advance();
         TokenType op = prev.type;
-        if (left->kind != N_VAR) compile_error(prev.line, "invalid assignment target");
-        Node *value = expression();
-        if (op != T_ASSIGN) { /* x += v  ->  x = x + v */
-            Node *read = node(N_VAR, left->line);
-            read->name = left->name;
-            read->name_len = left->name_len;
-            Node *math = node(N_BINARY, left->line);
-            math->op = op == T_PLUS_EQ ? T_PLUS : op == T_MINUS_EQ ? T_MINUS
-                     : op == T_STAR_EQ ? T_STAR : T_SLASH;
-            math->a = read;
-            math->b = value;
-            value = math;
-        }
-        left->kind = N_ASSIGN;
-        left->a = value;
+        if (left->kind != N_VAR && left->kind != N_INDEX)
+            compile_error(prev.line, "invalid assignment target");
+        Node *n = node(N_ASSIGN, prev.line);
+        n->op = op == T_PLUS_EQ ? T_PLUS : op == T_MINUS_EQ ? T_MINUS
+              : op == T_STAR_EQ ? T_STAR : op == T_SLASH_EQ ? T_SLASH : T_ASSIGN;
+        n->a = left;
+        n->b = expression();
+        left = n;
     }
     depth--;
     return left;
 }
 
 static Type type_name(void) {
+    if (accept(T_LBRACKET)) {
+        enter();
+        Type elem = type_name();
+        depth--;
+        if (elem == TY_VOID) compile_error(prev.line, "an array cannot hold void");
+        expect(T_RBRACKET, "']' in array type");
+        return type_array(elem);
+    }
     expect(T_IDENT, "a type name");
-    static const struct { const char *word; Type type; } types[] = {
-        {"int", TY_INT}, {"float", TY_FLOAT}, {"bool", TY_BOOL},
-        {"string", TY_STRING}, {"void", TY_VOID},
-    };
-    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
-        if ((int)strlen(types[i].word) == prev.length &&
-            memcmp(types[i].word, prev.start, prev.length) == 0)
-            return types[i].type;
+    for (Type t = TY_VOID; t < TY_PRIMITIVES; t++)
+        if ((int)strlen(type_str(t)) == prev.length &&
+            memcmp(type_str(t), prev.start, prev.length) == 0)
+            return t;
     compile_error(prev.line, "unknown type '%.*s'", prev.length, prev.start);
     return TY_NONE;
 }
 
 static Node *var_decl(void) {
-    bool is_const = prev.type == T_CONST;
+    TokenType keyword = prev.type;
     Node *n = node(N_LET, prev.line);
-    n->is_const = is_const;
+    n->op = keyword;
     expect(T_IDENT, "a variable name");
     n->name = prev.start;
     n->name_len = prev.length;
@@ -240,6 +276,13 @@ static Node *expr_statement(void) {
     return n;
 }
 
+static Node *expression_after(Token name) {
+    pending = node(N_VAR, name.line);
+    pending->name = name.start;
+    pending->name_len = name.length;
+    return expression();
+}
+
 static Node *statement(void) {
     if (accept(T_LET) || accept(T_CONST)) return var_decl();
     if (accept(T_IF)) return if_statement();
@@ -255,7 +298,23 @@ static Node *statement(void) {
     if (accept(T_FOR)) {
         Node *n = node(N_FOR, prev.line);
         expect(T_LPAREN, "'(' after for");
-        if (accept(T_LET)) n->a = var_decl();
+        if (tok.type == T_IDENT) { /* for (x in array) */
+            Token name = tok;
+            advance();
+            if (accept(T_IN)) {
+                n->kind = N_FOR_IN;
+                n->name = name.start;
+                n->name_len = name.length;
+                n->a = expression();
+                expect(T_RPAREN, "')'");
+                n->d = block();
+                return n;
+            }
+            n->a = node(N_EXPR, name.line);
+            n->a->a = expression_after(name);
+            expect(T_SEMI, "';'");
+        }
+        else if (accept(T_LET)) n->a = var_decl();
         else if (!accept(T_SEMI)) { n->a = expr_statement(); expect(T_SEMI, "';'"); }
         if (tok.type != T_SEMI) n->b = expression();
         expect(T_SEMI, "';'");

@@ -1,114 +1,128 @@
 /* Suma semantic analysis: name resolution and static type checking */
 #include "suma.h"
 
-typedef struct { const char *name; int len, depth, slot; Type type; bool is_const; } Symbol;
+const char *const builtin_names[BI_COUNT] = {
+    "print", "str", "int", "float", "len", "clock", "push", "pop", "range",
+};
 
-static Symbol *globals;
+typedef struct Context {
+    struct Context *parent;
+    Node *fn;
+    Symbol *locals[MAX_LOCALS];
+    int count, scope, loop_depth;
+} Context;
+
+static Context *ctx;
+static Symbol **globals;
 static int global_count;
-static Symbol locals[MAX_LOCALS];
-static int local_count, scope, loop_depth;
-static Node *current;          /* function being checked */
 static Node **functions;
 static int function_count;
-
-static const char *type_str(Type t) {
-    static const char *names[] = { "?", "void", "int", "float", "bool", "string" };
-    return names[t];
-}
 
 static bool same(const char *a, int al, const char *b, int bl) {
     return al == bl && memcmp(a, b, al) == 0;
 }
 
-static Builtin builtin_of(const char *s, int n) {
-    static const char *names[] = { "print", "str", "int", "float", "len", "clock" };
-    for (int i = 0; i < 6; i++)
-        if (same(s, n, names[i], (int)strlen(names[i]))) return (Builtin)(i + 1);
-    return BI_NONE;
+static int builtin_of(const char *s, int n) {
+    for (int i = 0; i < BI_COUNT; i++)
+        if (same(s, n, builtin_names[i], (int)strlen(builtin_names[i]))) return i + 1;
+    return 0;
 }
 
-static Type expr(Node *n);
+static Type expr(Node *n, Type hint);
 static void stmt(Node *n);
 
-static Type value_of(Node *n) {
-    Type t = expr(n);
+static Type value_of(Node *n, Type hint) {
+    Type t = expr(n, hint);
     if (t == TY_VOID) compile_error(n->line, "this expression has no value");
     return t;
 }
 
 static void require(Node *n, Type want, const char *what) {
-    Type got = expr(n);
+    Type got = expr(n, want);
     if (got != want)
         compile_error(n->line, "%s must be %s, got %s", what, type_str(want), type_str(got));
 }
 
-static Symbol *lookup(Node *n, bool *is_global) {
-    for (int i = local_count - 1; i >= 0; i--)
-        if (same(n->name, n->name_len, locals[i].name, locals[i].len)) {
-            *is_global = false;
-            return &locals[i];
-        }
+static Symbol *lookup(Node *n) {
+    for (int i = ctx->count - 1; i >= 0; i--)
+        if (same(n->name, n->name_len, ctx->locals[i]->name, ctx->locals[i]->len))
+            return ctx->locals[i];
     for (int i = 0; i < global_count; i++)
-        if (same(n->name, n->name_len, globals[i].name, globals[i].len)) {
-            *is_global = true;
-            return &globals[i];
-        }
+        if (same(n->name, n->name_len, globals[i]->name, globals[i]->len))
+            return globals[i];
     compile_error(n->line, "undefined variable '%.*s'", n->name_len, n->name);
     return NULL;
 }
 
-static void declare(Node *n, Type type) {
-    bool global = current == functions[0] && scope == 0;
-    Symbol s = { n->name, n->name_len, scope, 0, type, n->is_const };
-    if (global) {
+static Symbol *declare(const char *name, int len, Type type, bool is_const, int line) {
+    Symbol *s = xmalloc(sizeof *s);
+    Symbol init = { name, len, ctx->scope, 0, type, is_const, false };
+    *s = init;
+    s->is_global = !ctx->parent && ctx->scope == 0;
+    if (s->is_global) {
         for (int i = 0; i < global_count; i++)
-            if (same(s.name, s.len, globals[i].name, globals[i].len))
-                compile_error(n->line, "'%.*s' is already declared", s.len, s.name);
-        if (global_count > UINT16_MAX) compile_error(n->line, "too many global variables");
-        globals = xrealloc(globals, sizeof(Symbol) * (global_count + 1));
-        s.slot = global_count;
+            if (same(name, len, globals[i]->name, globals[i]->len))
+                compile_error(line, "'%.*s' is already declared", len, name);
+        if (global_count > UINT16_MAX) compile_error(line, "too many global variables");
+        globals = xrealloc(globals, sizeof(Symbol *) * (global_count + 1));
+        s->slot = global_count;
         globals[global_count++] = s;
     } else {
-        for (int i = local_count - 1; i >= 0 && locals[i].depth == scope; i--)
-            if (same(s.name, s.len, locals[i].name, locals[i].len))
-                compile_error(n->line, "'%.*s' is already declared in this scope", s.len, s.name);
-        if (local_count == MAX_LOCALS) compile_error(n->line, "too many local variables");
-        s.slot = local_count;
-        locals[local_count++] = s;
-        if (local_count > current->max_locals) current->max_locals = local_count;
+        for (int i = ctx->count - 1; i >= 0 && ctx->locals[i]->depth == ctx->scope; i--)
+            if (same(name, len, ctx->locals[i]->name, ctx->locals[i]->len))
+                compile_error(line, "'%.*s' is already declared in this scope", len, name);
+        if (ctx->count == MAX_LOCALS) compile_error(line, "too many local variables");
+        s->slot = ctx->count;
+        ctx->locals[ctx->count++] = s;
+        if (ctx->count > ctx->fn->max_locals) ctx->fn->max_locals = ctx->count;
     }
-    n->slot = s.slot;
-    n->is_global = global;
+    return s;
 }
 
-static void begin_scope(void) { scope++; }
+static void begin_scope(void) { ctx->scope++; }
 static void end_scope(void) {
-    scope--;
-    while (local_count > 0 && locals[local_count - 1].depth > scope) local_count--;
+    ctx->scope--;
+    while (ctx->count > 0 && ctx->locals[ctx->count - 1]->depth > ctx->scope) ctx->count--;
 }
 
-static Type call(Node *n) {
-    Builtin bi = builtin_of(n->name, n->name_len);
-    if (bi != BI_NONE) {
-        n->builtin = bi;
-        if (bi == BI_PRINT) {
-            if (n->count > 255) compile_error(n->line, "too many arguments");
-            for (int i = 0; i < n->count; i++) value_of(n->items[i]);
+static Type builtin(Node *n, Type hint) {
+    Builtin bi = (Builtin)(n->builtin - 1);
+    static const int arity[BI_COUNT] = { -1, 1, 1, 1, 1, 0, 2, 1, 2 };
+    if (arity[bi] >= 0 && n->count != arity[bi])
+        compile_error(n->line, "'%.*s' expects %d argument(s)", n->name_len, n->name, arity[bi]);
+    if (n->count > 255) compile_error(n->line, "too many arguments");
+    Type t;
+    switch (bi) {
+        case BI_PRINT:
+            for (int i = 0; i < n->count; i++) value_of(n->items[i], TY_NONE);
             return TY_VOID;
-        }
-        int arity = bi == BI_CLOCK ? 0 : 1;
-        if (n->count != arity)
-            compile_error(n->line, "'%.*s' expects %d argument(s)", n->name_len, n->name, arity);
-        if (bi == BI_CLOCK) return TY_FLOAT;
-        Type t = value_of(n->items[0]);
-        if (bi == BI_STR) return TY_STRING;
-        if (bi == BI_LEN) {
-            if (t != TY_STRING) compile_error(n->line, "len expects a string");
+        case BI_CLOCK: return TY_FLOAT;
+        case BI_STR: value_of(n->items[0], TY_NONE); return TY_STRING;
+        case BI_RANGE:
+            require(n->items[0], TY_INT, "range start");
+            require(n->items[1], TY_INT, "range end");
+            return type_array(TY_INT);
+        case BI_PUSH:
+        case BI_POP:
+            t = value_of(n->items[0], bi == BI_POP && hint ? type_array(hint) : TY_NONE);
+            if (!is_array(t)) compile_error(n->line, "'%.*s' needs an array", n->name_len, n->name);
+            if (bi == BI_POP) return type_info(t)->elem;
+            require(n->items[1], type_info(t)->elem, "pushed value");
+            return TY_VOID;
+        case BI_LEN:
+            t = value_of(n->items[0], TY_NONE);
+            if (t != TY_STRING && !is_array(t))
+                compile_error(n->line, "len expects a string or an array");
             return TY_INT;
-        }
-        if (t == TY_BOOL) compile_error(n->line, "cannot convert bool to a number");
-        return bi == BI_INT ? TY_INT : TY_FLOAT;
+        default:
+            t = value_of(n->items[0], TY_NONE);
+            if (t != TY_INT && t != TY_FLOAT && t != TY_STRING)
+                compile_error(n->line, "cannot convert %s to a number", type_str(t));
+            return bi == BI_INT ? TY_INT : TY_FLOAT;
     }
+}
+
+static Type call(Node *n, Type hint) {
     for (int i = 1; i < function_count; i++) {
         Node *f = functions[i];
         if (!same(n->name, n->name_len, f->name, f->name_len)) continue;
@@ -119,17 +133,18 @@ static Type call(Node *n) {
         n->slot = i;
         return f->declared;
     }
+    n->builtin = builtin_of(n->name, n->name_len);
+    if (n->builtin) return builtin(n, hint);
     compile_error(n->line, "undefined function '%.*s'", n->name_len, n->name);
     return TY_NONE;
 }
 
-static Type binary(Node *n) {
-    Type a = value_of(n->a), b = value_of(n->b);
+static Type binary_type(Node *n, TokenType op, Type a, Type b) {
     if (a != b)
         compile_error(n->line, "type mismatch: %s and %s (convert with int(), float() or str())",
                       type_str(a), type_str(b));
     bool number = a == TY_INT || a == TY_FLOAT;
-    switch (n->op) {
+    switch (op) {
         case T_EQ: case T_NE: return TY_BOOL;
         case T_LT: case T_LE: case T_GT: case T_GE:
             if (!number) compile_error(n->line, "comparison needs numbers");
@@ -146,56 +161,79 @@ static Type binary(Node *n) {
     }
 }
 
-static Type expr(Node *n) {
-    bool global;
-    Symbol *s;
+/* hint is the expected type; it gives empty literals their type */
+static Type expr(Node *n, Type hint) {
     switch (n->kind) {
         case N_INT: return n->type = TY_INT;
         case N_FLOAT: return n->type = TY_FLOAT;
         case N_BOOL: return n->type = TY_BOOL;
         case N_STRING: return n->type = TY_STRING;
+        case N_ARRAY: {
+            Type elem = hint && is_array(hint) ? type_info(hint)->elem : TY_NONE;
+            if (n->count > UINT16_MAX) compile_error(n->line, "array literal is too long");
+            for (int i = 0; i < n->count; i++) {
+                if (!elem) elem = value_of(n->items[i], TY_NONE);
+                else require(n->items[i], elem, "array element");
+            }
+            if (!elem) compile_error(n->line, "empty array needs a type, e.g. let a: [int] = [];");
+            return n->type = type_array(elem);
+        }
         case N_VAR:
-            s = lookup(n, &global);
-            n->slot = s->slot;
-            n->is_global = global;
-            return n->type = s->type;
-        case N_ASSIGN:
-            s = lookup(n, &global);
-            if (s->is_const)
-                compile_error(n->line, "cannot assign to const '%.*s'", n->name_len, n->name);
-            n->slot = s->slot;
-            n->is_global = global;
-            require(n->a, s->type, "assigned value");
-            return n->type = s->type;
+            n->sym = lookup(n);
+            return n->type = n->sym->type;
+        case N_INDEX: {
+            Type t = value_of(n->a, TY_NONE);
+            if (!is_array(t)) compile_error(n->line, "cannot index %s", type_str(t));
+            require(n->b, TY_INT, "index");
+            return n->type = type_info(t)->elem;
+        }
+        case N_ASSIGN: {
+            Type t = expr(n->a, TY_NONE);
+            if (n->a->kind == N_VAR && n->a->sym->is_const)
+                compile_error(n->line, "cannot assign to const '%.*s'", n->a->name_len, n->a->name);
+            if (n->op == T_ASSIGN) require(n->b, t, "assigned value");
+            else binary_type(n, n->op, t, value_of(n->b, t));
+            return n->type = t;
+        }
         case N_UNARY: {
-            Type t = value_of(n->a);
+            Type t = value_of(n->a, hint);
             if (n->op == T_NOT && t != TY_BOOL) compile_error(n->line, "'!' needs a bool");
             if (n->op == T_MINUS && t != TY_INT && t != TY_FLOAT)
                 compile_error(n->line, "'-' needs a number");
             return n->type = t;
         }
-        case N_BINARY: return n->type = binary(n);
+        case N_BINARY: {
+            Type a = value_of(n->a, TY_NONE);
+            Type b = value_of(n->b, a);
+            return n->type = binary_type(n, n->op, a, b);
+        }
         case N_LOGICAL:
             require(n->a, TY_BOOL, "left side");
             require(n->b, TY_BOOL, "right side");
             return n->type = TY_BOOL;
-        case N_CALL: return n->type = call(n);
+        case N_CALL: return n->type = call(n, hint);
         default: compile_error(n->line, "internal: not an expression");
     }
     return TY_NONE;
 }
 
+static void loop_body(Node *body) {
+    ctx->loop_depth++;
+    stmt(body);
+    ctx->loop_depth--;
+}
+
 static void stmt(Node *n) {
     switch (n->kind) {
         case N_LET: {
-            Type t = value_of(n->a);
+            Type t = value_of(n->a, n->declared);
             if (n->declared != TY_NONE && n->declared != t)
                 compile_error(n->line, "declared %s but value is %s",
                               type_str(n->declared), type_str(t));
-            declare(n, t);
+            n->sym = declare(n->name, n->name_len, t, n->op == T_CONST, n->line);
             break;
         }
-        case N_EXPR: expr(n->a); break;
+        case N_EXPR: expr(n->a, TY_NONE); break;
         case N_BLOCK:
             begin_scope();
             for (int i = 0; i < n->count; i++) stmt(n->items[i]);
@@ -208,30 +246,37 @@ static void stmt(Node *n) {
             break;
         case N_WHILE:
             require(n->a, TY_BOOL, "condition");
-            loop_depth++;
-            stmt(n->b);
-            loop_depth--;
+            loop_body(n->b);
             break;
         case N_FOR:
             begin_scope();
             if (n->a) stmt(n->a);
             if (n->b) require(n->b, TY_BOOL, "condition");
             if (n->c) stmt(n->c);
-            loop_depth++;
-            stmt(n->d);
-            loop_depth--;
+            loop_body(n->d);
             end_scope();
             break;
+        case N_FOR_IN: {
+            begin_scope();
+            Type t = value_of(n->a, TY_NONE);
+            if (!is_array(t)) compile_error(n->line, "'for in' needs an array");
+            n->iter = declare(" it", 3, t, true, n->line);
+            n->index = declare(" ix", 3, TY_INT, false, n->line);
+            n->sym = declare(n->name, n->name_len, type_info(t)->elem, false, n->line);
+            loop_body(n->d);
+            end_scope();
+            break;
+        }
         case N_BREAK: case N_CONTINUE:
-            if (!loop_depth) compile_error(n->line, "break/continue outside a loop");
+            if (!ctx->loop_depth) compile_error(n->line, "break/continue outside a loop");
             break;
         case N_RETURN:
-            if (current == functions[0]) compile_error(n->line, "return outside a function");
-            if (current->declared == TY_VOID) {
+            if (!ctx->parent) compile_error(n->line, "return outside a function");
+            if (ctx->fn->declared == TY_VOID) {
                 if (n->a) compile_error(n->line, "a void function cannot return a value");
             } else {
                 if (!n->a) compile_error(n->line, "missing return value");
-                require(n->a, current->declared, "return value");
+                require(n->a, ctx->fn->declared, "return value");
             }
             break;
         default: compile_error(n->line, "internal: not a statement");
@@ -248,16 +293,19 @@ static bool always_returns(Node *n) {
 }
 
 static void check_function(Node *f) {
-    current = f;
-    local_count = 0;
-    scope = 1;
-    for (int i = 0; i < f->count; i++) declare(f->items[i], f->items[i]->declared);
+    Context inner = { 0 };
+    inner.parent = ctx;
+    inner.fn = f;
+    inner.scope = 1;
+    ctx = &inner;
+    for (int i = 0; i < f->count; i++) {
+        Node *p = f->items[i];
+        p->sym = declare(p->name, p->name_len, p->declared, false, p->line);
+    }
     stmt(f->a);
     if (f->declared != TY_VOID && !always_returns(f->a))
         compile_error(f->line, "'%.*s' must return a value on every path", f->name_len, f->name);
-    current = functions[0];
-    local_count = 0;
-    scope = 0;
+    ctx = inner.parent;
 }
 
 Program check_program(Node *root) {
@@ -275,7 +323,7 @@ Program check_program(Node *root) {
     for (int i = 0; i < root->count; i++) {
         Node *f = root->items[i];
         if (f->kind != N_FN) continue;
-        if (builtin_of(f->name, f->name_len) != BI_NONE)
+        if (builtin_of(f->name, f->name_len))
             compile_error(f->line, "'%.*s' is a built-in function", f->name_len, f->name);
         for (int j = 1; j < function_count; j++)
             if (same(f->name, f->name_len, functions[j]->name, functions[j]->name_len))
@@ -285,8 +333,9 @@ Program check_program(Node *root) {
     }
 
     /* source order: a function sees only the globals declared above it */
-    current = script;
-    scope = local_count = loop_depth = global_count = 0;
+    static Context top;
+    top.fn = script;
+    ctx = &top;
     for (int i = 0; i < root->count; i++) {
         if (root->items[i]->kind == N_FN) check_function(root->items[i]);
         else stmt(root->items[i]);

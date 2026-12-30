@@ -8,16 +8,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SUMA_VERSION "0.1.0"
+#define SUMA_VERSION "0.2.0"
 #define MAX_LOCALS 256
 #define MAX_PARAMS 32
 
 /* ---------- Tokens ---------- */
 typedef enum {
     T_EOF, T_IDENT, T_INT, T_FLOAT, T_STRING,
-    T_LET, T_CONST, T_FN, T_RETURN, T_IF, T_ELSE, T_WHILE, T_FOR,
+    T_LET, T_CONST, T_FN, T_RETURN, T_IF, T_ELSE, T_WHILE, T_FOR, T_IN,
     T_BREAK, T_CONTINUE, T_TRUE, T_FALSE,
-    T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_COMMA, T_SEMI, T_COLON,
+    T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_LBRACKET, T_RBRACKET,
+    T_COMMA, T_DOT, T_SEMI, T_COLON,
     T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT,
     T_ASSIGN, T_PLUS_EQ, T_MINUS_EQ, T_STAR_EQ, T_SLASH_EQ,
     T_EQ, T_NE, T_LT, T_LE, T_GT, T_GE, T_AND, T_OR, T_NOT
@@ -33,20 +34,37 @@ typedef struct {
 void lexer_init(const char *source);
 Token lexer_next(void);
 
-/* ---------- Types ---------- */
-typedef enum { TY_NONE, TY_VOID, TY_INT, TY_FLOAT, TY_BOOL, TY_STRING } Type;
+/* ---------- Types (interned: equal types have equal ids) ---------- */
+typedef int Type;
+enum { TY_NONE, TY_VOID, TY_INT, TY_FLOAT, TY_BOOL, TY_STRING, TY_PRIMITIVES };
+typedef enum { K_PRIMITIVE, K_ARRAY } TypeKind;
+typedef struct {
+    TypeKind kind;
+    Type elem;
+} TypeInfo;
+
+TypeInfo *type_info(Type t);
+Type type_array(Type elem);
+bool is_array(Type t);
+const char *type_str(Type t);
 
 /* ---------- AST ---------- */
 typedef enum {
-    N_INT, N_FLOAT, N_BOOL, N_STRING, N_VAR, N_ASSIGN, N_UNARY, N_BINARY,
-    N_LOGICAL, N_CALL,
-    N_LET, N_EXPR, N_BLOCK, N_IF, N_WHILE, N_FOR, N_BREAK, N_CONTINUE,
-    N_RETURN, N_FN
+    N_INT, N_FLOAT, N_BOOL, N_STRING, N_ARRAY, N_VAR, N_INDEX, N_ASSIGN,
+    N_UNARY, N_BINARY, N_LOGICAL, N_CALL,
+    N_LET, N_EXPR, N_BLOCK, N_IF, N_WHILE, N_FOR, N_FOR_IN, N_BREAK,
+    N_CONTINUE, N_RETURN, N_FN
 } NodeKind;
 
-typedef enum { BI_NONE, BI_PRINT, BI_STR, BI_INT, BI_FLOAT, BI_LEN, BI_CLOCK } Builtin;
-
 typedef struct Node Node;
+
+typedef struct {
+    const char *name;
+    int len, depth, slot;
+    Type type;
+    bool is_const, is_global;
+} Symbol;
+
 struct Node {
     NodeKind kind;
     int line;
@@ -60,12 +78,12 @@ struct Node {
     char *sval;
     int sval_len;
     Node *a, *b, *c, *d;  /* children */
-    Node **items;         /* block statements, call args, fn params */
+    Node **items;         /* block statements, elements, call args, params */
     int count;
-    int slot;             /* variable slot or function index */
-    bool is_global;
-    bool is_const;
-    Builtin builtin;
+    Symbol *sym;          /* variable */
+    Symbol *iter, *index; /* hidden locals of for-in */
+    int slot;             /* function index */
+    int builtin;          /* built-in id + 1, or 0 */
     int max_locals;       /* N_FN only */
 };
 
@@ -79,30 +97,69 @@ typedef struct {
 
 Program check_program(Node *root);
 
-/* ---------- Values ---------- */
+/* ---------- Built-ins ---------- */
+typedef enum { BI_PRINT, BI_STR, BI_INT, BI_FLOAT, BI_LEN, BI_CLOCK,
+               BI_PUSH, BI_POP, BI_RANGE, BI_COUNT } Builtin;
+extern const char *const builtin_names[BI_COUNT];
+
+/* ---------- Values and heap objects ---------- */
+typedef enum { O_STRING, O_ARRAY } ObjKind;
 typedef struct Obj {
     struct Obj *next;
+    ObjKind kind;
     bool marked;
-    int length;
-    char chars[];         /* the only heap object for now is the string */
-} ObjString;
+} Obj;
 
-typedef enum { V_NIL, V_INT, V_FLOAT, V_BOOL, V_STRING } ValueTag;
-
+typedef enum { V_NIL, V_INT, V_FLOAT, V_BOOL, V_OBJ } ValueTag;
 typedef struct {
     ValueTag tag;
-    union { int64_t i; double f; bool b; ObjString *s; } as;
+    union { int64_t i; double f; bool b; Obj *o; } as;
 } Value;
+
+typedef struct {
+    Obj obj;
+    int length;
+    char chars[];
+} ObjString;
+
+typedef struct {
+    Obj obj;
+    Value *items;
+    int count, capacity;
+} ObjArray;
+
+#define AS_STRING(v) ((ObjString *)(v).as.o)
+#define AS_ARRAY(v) ((ObjArray *)(v).as.o)
+
+static inline Value int_v(int64_t i) { Value v = { V_INT, { .i = i } }; return v; }
+static inline Value float_v(double f) { Value v = { V_FLOAT, { .f = f } }; return v; }
+static inline Value bool_v(bool b) { Value v = { V_BOOL, { .i = 0 } }; v.as.b = b; return v; }
+static inline Value obj_v(void *o) { Value v = { V_OBJ, { .o = o } }; return v; }
+
+ObjString *string_new(const char *chars, int length);
+ObjArray *array_new(void);
+void array_push(ObjArray *a, Value v);
+bool values_equal(Value a, Value b);
+
+typedef struct { char *data; size_t len, cap; } Buffer;
+void buffer_add(Buffer *b, const char *s, size_t n);
+void value_format(Buffer *b, Value v);
+
+/* The collector runs only from gc_maybe(), so allocations made after it are safe. */
+bool gc_due(void);
+void gc_mark(Value v);
+void gc_sweep(void);
 
 /* ---------- Bytecode ---------- */
 typedef enum {
-    OP_CONST, OP_POP,
+    OP_CONST, OP_POP, OP_DUP, OP_DUP2,
     OP_GET_LOCAL, OP_SET_LOCAL, OP_GET_GLOBAL, OP_SET_GLOBAL,
     OP_ADD_I, OP_SUB_I, OP_MUL_I, OP_DIV_I, OP_MOD_I, OP_NEG_I,
     OP_ADD_F, OP_SUB_F, OP_MUL_F, OP_DIV_F, OP_NEG_F,
     OP_CONCAT, OP_NOT, OP_EQ, OP_NE,
     OP_LT_I, OP_LE_I, OP_GT_I, OP_GE_I,
     OP_LT_F, OP_LE_F, OP_GT_F, OP_GE_F,
+    OP_ARRAY, OP_GET_INDEX, OP_SET_INDEX,
     OP_JUMP, OP_JUMP_IF_FALSE, OP_LOOP,
     OP_CALL, OP_BUILTIN, OP_RETURN
 } OpCode;
@@ -130,7 +187,11 @@ typedef struct {
 
 Module compile_program(Program program);
 int vm_run(Module *module);
-ObjString *string_new(const char *chars, int length);
+
+/* used by the built-ins */
+void vm_collect(void);
+void runtime_error(const char *fmt, ...);
+Value builtin_call(Builtin id, Value *args, int argc);
 
 void *xmalloc(size_t size);
 void *xrealloc(void *ptr, size_t size);

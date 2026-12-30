@@ -3,6 +3,14 @@
 All notable changes to Suma are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-30
+
+### Added
+- Arrays: types like `[int]` and `[[string]]`, literals, indexing and element assignment.
+- `for (x in array)` loops.
+- Built-ins `push`, `pop`, `range`; `len` now works on arrays.
+- Method-call syntax: `a.push(1)` is the same as `push(a, 1)`.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

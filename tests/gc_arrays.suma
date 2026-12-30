@@ -1,0 +1,6 @@
+let keep: [[string]] = [];
+for (i in range(0, 3000)) {
+    let tmp = [str(i), "x" + str(i)];
+    if (i % 1000 == 0) { keep.push(tmp); }
+}
+print(keep);

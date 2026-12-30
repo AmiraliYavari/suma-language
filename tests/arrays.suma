@@ -1,0 +1,24 @@
+let a = [3, 1, 2];
+let empty: [string] = [];
+a.push(10);
+a[0] += 5;
+a[1] = 7;
+print(a, a.len(), a[3], empty, len(empty));
+print(a.pop(), a);
+fn sum(xs: [int]): int {
+    let total = 0;
+    for (x in xs) {
+        if (x == 7) { continue; }
+        total += x;
+    }
+    return total;
+}
+print(sum(a), sum(range(0, 101)));
+let grid = [[0, 0], [0, 0]];
+grid[1][0] = 4;
+grid[1][0] *= 3;
+print(grid);
+for (w in ["a", "b"]) { push(empty, w + "!"); }
+print(empty);
+let i = 0;
+for (i = 0; i < 2; i += 1) { print("i", i); }

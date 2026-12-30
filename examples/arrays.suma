@@ -1,0 +1,12 @@
+// Sieve of Eratosthenes
+let composite: [bool] = [];
+for (i in range(0, 100)) { composite.push(false); }
+
+let primes: [int] = [];
+for (n in range(2, 100)) {
+    if (!composite[n]) {
+        primes.push(n);
+        for (let m = n * n; m < 100; m += n) { composite[m] = true; }
+    }
+}
+print(primes.len(), "primes:", primes);

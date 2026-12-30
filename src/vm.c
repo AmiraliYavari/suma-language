@@ -1,16 +1,9 @@
 /* Suma virtual machine (stack based) with a mark-and-sweep GC */
 #include "suma.h"
-#include <inttypes.h>
-#include <math.h>
-#include <time.h>
-#include <errno.h>
 #include <stdarg.h>
 
 #define STACK_MAX (64 * 1024)
 #define FRAMES_MAX 2000
-#ifndef GC_MIN
-#define GC_MIN (1024 * 1024)
-#endif
 
 typedef struct { Function *fn; uint8_t *ip; Value *base; } Frame;
 
@@ -21,45 +14,7 @@ static int frame_count;
 static Value *globals;
 static Module *mod;
 
-static ObjString *objects;
-static size_t allocated, next_gc = GC_MIN;
-
-ObjString *string_new(const char *chars, int length) {
-    size_t size = sizeof(ObjString) + (size_t)length + 1;
-    ObjString *s = xmalloc(size);
-    s->next = objects;
-    s->marked = false;
-    s->length = length;
-    if (chars) memcpy(s->chars, chars, length);
-    s->chars[length] = '\0';
-    objects = s;
-    allocated += size;
-    return s;
-}
-
-static void mark(Value v) { if (v.tag == V_STRING) v.as.s->marked = true; }
-
-/* Call only while every live value is still reachable from the roots. */
-static void maybe_collect(void) {
-    if (allocated < next_gc) return;
-    for (Value *v = stack; v < sp; v++) mark(*v);
-    for (int i = 0; i < mod->global_count; i++) mark(globals[i]);
-    for (int i = 0; i < mod->function_count; i++) {
-        Chunk *c = &mod->functions[i].chunk;
-        for (int j = 0; j < c->const_count; j++) mark(c->constants[j]);
-    }
-    ObjString **link = &objects;
-    while (*link) {
-        ObjString *s = *link;
-        if (s->marked) { s->marked = false; link = &s->next; continue; }
-        *link = s->next;
-        allocated -= sizeof(ObjString) + (size_t)s->length + 1;
-        free(s);
-    }
-    next_gc = allocated * 2 > GC_MIN ? allocated * 2 : GC_MIN;
-}
-
-static void runtime_error(const char *fmt, ...) {
+void runtime_error(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
     fflush(stdout);
@@ -76,16 +31,22 @@ static void runtime_error(const char *fmt, ...) {
     exit(70);
 }
 
+void vm_collect(void) {
+    if (!gc_due()) return;
+    for (Value *v = stack; v < sp; v++) gc_mark(*v);
+    for (int i = 0; i < mod->global_count; i++) gc_mark(globals[i]);
+    for (int i = 0; i < mod->function_count; i++) {
+        Chunk *c = &mod->functions[i].chunk;
+        for (int j = 0; j < c->const_count; j++) gc_mark(c->constants[j]);
+    }
+    gc_sweep();
+}
+
 static void push(Value v) {
     if (sp >= stack + STACK_MAX) runtime_error("stack overflow");
     *sp++ = v;
 }
 static Value pop(void) { return *--sp; }
-
-static Value int_v(int64_t i) { Value v = { V_INT, { .i = i } }; return v; }
-static Value float_v(double f) { Value v = { V_FLOAT, { .f = f } }; return v; }
-static Value bool_v(bool b) { Value v = { V_BOOL, { .i = 0 } }; v.as.b = b; return v; }
-static Value str_v(ObjString *s) { Value v = { V_STRING, { .s = s } }; return v; }
 
 static void call(int index) {
     Function *fn = &mod->functions[index];
@@ -98,82 +59,11 @@ static void call(int index) {
     frames[frame_count++] = f;
 }
 
-static bool equal(Value a, Value b) {
-    switch (a.tag) {
-        case V_INT: return a.as.i == b.as.i;
-        case V_FLOAT: return a.as.f == b.as.f;
-        case V_BOOL: return a.as.b == b.as.b;
-        case V_STRING:
-            return a.as.s->length == b.as.s->length &&
-                   memcmp(a.as.s->chars, b.as.s->chars, a.as.s->length) == 0;
-        default: return true;
-    }
-}
-
-/* writes the text form of a non-string value */
-static int format(Value v, char *buf, size_t size) {
-    if (v.tag == V_INT) return snprintf(buf, size, "%" PRId64, v.as.i);
-    if (v.tag == V_BOOL) return snprintf(buf, size, "%s", v.as.b ? "true" : "false");
-    int n = snprintf(buf, size, "%.14g", v.as.f);
-    if (isfinite(v.as.f) && !strpbrk(buf, ".e")) n += snprintf(buf + n, size - n, ".0");
-    return n;
-}
-
-static void builtin(Builtin id, int argc) {
-    Value *args = sp - argc;
-    Value result = {0};
-    char buf[64];
-    switch (id) {
-        case BI_PRINT:
-            for (int i = 0; i < argc; i++) {
-                if (i) putchar(' ');
-                if (args[i].tag == V_STRING)
-                    fwrite(args[i].as.s->chars, 1, args[i].as.s->length, stdout);
-                else { format(args[i], buf, sizeof buf); fputs(buf, stdout); }
-            }
-            putchar('\n');
-            break;
-        case BI_STR:
-            if (args[0].tag == V_STRING) result = args[0];
-            else {
-                int n = format(args[0], buf, sizeof buf);
-                maybe_collect();
-                result = str_v(string_new(buf, n));
-            }
-            break;
-        case BI_LEN: { /* counts Unicode code points, not bytes */
-            int64_t n = 0;
-            for (int i = 0; i < args[0].as.s->length; i++)
-                if (((unsigned char)args[0].as.s->chars[i] & 0xC0) != 0x80) n++;
-            result = int_v(n);
-            break;
-        }
-        case BI_INT:
-        case BI_FLOAT: {
-            Value v = args[0];
-            if (v.tag == V_STRING) {
-                const char *s = v.as.s->chars;
-                char *end;
-                errno = 0;
-                if (id == BI_INT) v = int_v(strtoll(s, &end, 10));
-                else v = float_v(strtod(s, &end));
-                if (end == s || *end || errno == ERANGE)
-                    runtime_error("cannot convert \"%s\" to a number", s);
-            }
-            if (id == BI_FLOAT)
-                result = v.tag == V_INT ? float_v((double)v.as.i) : v;
-            else if (v.tag == V_FLOAT) {
-                if (!(v.as.f >= -9223372036854775808.0 && v.as.f < 9223372036854775808.0))
-                    runtime_error("float is out of int range");
-                result = int_v((int64_t)v.as.f);
-            } else result = v;
-            break;
-        }
-        case BI_CLOCK: result = float_v((double)clock() / CLOCKS_PER_SEC); break;
-        default: runtime_error("unknown built-in");
-    }
-    sp = args;
-    push(result);
+static Value *element(Value array, Value index) {
+    ObjArray *a = AS_ARRAY(array);
+    if (index.as.i < 0 || index.as.i >= a->count)
+        runtime_error("index %lld is out of bounds (length %d)", (long long)index.as.i, a->count);
+    return &a->items[index.as.i];
 }
 
 int vm_run(Module *module) {
@@ -225,22 +115,44 @@ int vm_run(Module *module) {
             case OP_DIV_F: FLOAT_OP(/); break;
             case OP_NEG_F: sp[-1].as.f = -sp[-1].as.f; break;
             case OP_CONCAT: {
-                maybe_collect(); /* operands are still on the stack */
-                ObjString *a = sp[-2].as.s, *b = sp[-1].as.s;
+                vm_collect(); /* operands are still on the stack */
+                ObjString *a = AS_STRING(sp[-2]), *b = AS_STRING(sp[-1]);
                 if (a->length > (1 << 29) || b->length > (1 << 29))
                     runtime_error("string is too long");
                 ObjString *s = string_new(NULL, a->length + b->length);
                 memcpy(s->chars, a->chars, a->length);
                 memcpy(s->chars + a->length, b->chars, b->length);
                 sp -= 2;
-                push(str_v(s));
+                push(obj_v(s));
+                break;
+            }
+            case OP_DUP: push(sp[-1]); break;
+            case OP_DUP2: push(sp[-2]); push(sp[-2]); break;
+            case OP_ARRAY: {
+                int n = READ16();
+                vm_collect();
+                ObjArray *a = array_new();
+                for (int i = 0; i < n; i++) array_push(a, sp[i - n]);
+                sp -= n;
+                push(obj_v(a));
+                break;
+            }
+            case OP_GET_INDEX: {
+                Value i = pop(), a = pop();
+                push(*element(a, i));
+                break;
+            }
+            case OP_SET_INDEX: {
+                Value x = pop(), i = pop(), a = pop();
+                *element(a, i) = x;
+                push(x);
                 break;
             }
             case OP_NOT: sp[-1].as.b = !sp[-1].as.b; break;
             case OP_EQ: case OP_NE: {
                 bool negate = f->ip[-1] == OP_NE;
                 Value b = pop(), a = pop();
-                push(bool_v(equal(a, b) != negate));
+                push(bool_v(values_equal(a, b) != negate));
                 break;
             }
             case OP_LT_I: COMPARE(i, <); break;
@@ -264,7 +176,9 @@ int vm_run(Module *module) {
             case OP_BUILTIN: {
                 Builtin id = (Builtin)READ();
                 int argc = READ();
-                builtin(id, argc);
+                Value result = builtin_call(id, sp - argc, argc);
+                sp -= argc;
+                push(result);
                 break;
             }
             case OP_RETURN: {

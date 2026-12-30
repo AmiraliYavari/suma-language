@@ -54,24 +54,23 @@ static void loop_back(int start, int line) {
 }
 
 static void gen(Node *n);
+static void for_in(Node *n);
 
-static void variable(Node *n, bool set) {
-    if (n->is_global) {
-        emit(set ? OP_SET_GLOBAL : OP_GET_GLOBAL, n->line);
-        emit16(n->slot, n->line);
+static void variable(Symbol *s, bool set, int line) {
+    if (s->is_global) {
+        emit(set ? OP_SET_GLOBAL : OP_GET_GLOBAL, line);
+        emit16(s->slot, line);
     } else {
-        emit(set ? OP_SET_LOCAL : OP_GET_LOCAL, n->line);
-        emit(n->slot, n->line);
+        emit(set ? OP_SET_LOCAL : OP_GET_LOCAL, line);
+        emit(s->slot, line);
     }
 }
 
-static void binary(Node *n) {
-    gen(n->a);
-    gen(n->b);
-    bool f = n->a->type == TY_FLOAT;
+static void arithmetic(TokenType token, Type t, int line) {
+    bool f = t == TY_FLOAT;
     OpCode op;
-    switch (n->op) {
-        case T_PLUS: op = n->a->type == TY_STRING ? OP_CONCAT : f ? OP_ADD_F : OP_ADD_I; break;
+    switch (token) {
+        case T_PLUS: op = t == TY_STRING ? OP_CONCAT : f ? OP_ADD_F : OP_ADD_I; break;
         case T_MINUS: op = f ? OP_SUB_F : OP_SUB_I; break;
         case T_STAR: op = f ? OP_MUL_F : OP_MUL_I; break;
         case T_SLASH: op = f ? OP_DIV_F : OP_DIV_I; break;
@@ -83,7 +82,25 @@ static void binary(Node *n) {
         case T_GT: op = f ? OP_GT_F : OP_GT_I; break;
         default: op = f ? OP_GE_F : OP_GE_I; break;
     }
-    emit(op, n->line);
+    emit(op, line);
+}
+
+static void assign(Node *n) {
+    Node *target = n->a;
+    bool compound = n->op != T_ASSIGN;
+    if (target->kind == N_VAR) {
+        if (compound) variable(target->sym, false, n->line);
+        gen(n->b);
+        if (compound) arithmetic(n->op, n->type, n->line);
+        variable(target->sym, true, n->line);
+    } else { /* a[i] op= v evaluates a and i once */
+        gen(target->a);
+        gen(target->b);
+        if (compound) { emit(OP_DUP2, n->line); emit(OP_GET_INDEX, n->line); }
+        gen(n->b);
+        if (compound) arithmetic(n->op, n->type, n->line);
+        emit(OP_SET_INDEX, n->line);
+    }
 }
 
 static void loop_body(Node *cond, Node *body, Node *step, int line) {
@@ -102,6 +119,43 @@ static void loop_body(Node *cond, Node *body, Node *step, int line) {
     loop = current.outer;
 }
 
+/* hidden locals hold the array and the position */
+static void for_in(Node *n) {
+    Loop current = { loop, NULL, NULL, 0, 0 };
+    int line = n->line;
+    gen(n->a);
+    variable(n->iter, true, line);
+    emit(OP_POP, line);
+    constant(int_v(0), line);
+    variable(n->index, true, line);
+    emit(OP_POP, line);
+    loop = &current;
+    int start = chunk->count;
+    variable(n->index, false, line);
+    variable(n->iter, false, line);
+    emit(OP_BUILTIN, line); emit(BI_LEN, line); emit(1, line);
+    emit(OP_LT_I, line);
+    int exit_jump = jump(OP_JUMP_IF_FALSE, line);
+    variable(n->iter, false, line);
+    variable(n->index, false, line);
+    emit(OP_GET_INDEX, line);
+    variable(n->sym, true, line);
+    emit(OP_POP, line);
+    gen(n->d);
+    for (int i = 0; i < current.continue_count; i++) patch(current.continues[i]);
+    variable(n->index, false, line);
+    constant(int_v(1), line);
+    emit(OP_ADD_I, line);
+    variable(n->index, true, line);
+    emit(OP_POP, line);
+    loop_back(start, line);
+    patch(exit_jump);
+    for (int i = 0; i < current.break_count; i++) patch(current.breaks[i]);
+    free(current.breaks);
+    free(current.continues);
+    loop = current.outer;
+}
+
 static void add_jump(int **list, int *count, int at) {
     *list = xrealloc(*list, sizeof(int) * (*count + 1));
     (*list)[(*count)++] = at;
@@ -114,17 +168,27 @@ static void gen(Node *n) {
         case N_FLOAT: v.tag = V_FLOAT; v.as.f = n->fval; constant(v, n->line); break;
         case N_BOOL: v.tag = V_BOOL; v.as.b = n->ival; constant(v, n->line); break;
         case N_STRING:
-            v.tag = V_STRING;
-            v.as.s = string_new(n->sval, n->sval_len);
-            constant(v, n->line);
+            constant(obj_v(string_new(n->sval, n->sval_len)), n->line);
             break;
-        case N_VAR: variable(n, false); break;
-        case N_ASSIGN: gen(n->a); variable(n, true); break;
+        case N_VAR: variable(n->sym, false, n->line); break;
+        case N_ASSIGN: assign(n); break;
+        case N_ARRAY:
+            for (int i = 0; i < n->count; i++) {
+                gen(n->items[i]);
+            }
+            emit(OP_ARRAY, n->line);
+            emit16(n->count, n->line);
+            break;
+        case N_INDEX: gen(n->a); gen(n->b); emit(OP_GET_INDEX, n->line); break;
         case N_UNARY:
             gen(n->a);
             emit(n->op == T_NOT ? OP_NOT : n->type == TY_FLOAT ? OP_NEG_F : OP_NEG_I, n->line);
             break;
-        case N_BINARY: binary(n); break;
+        case N_BINARY:
+            gen(n->a);
+            gen(n->b);
+            arithmetic(n->op, n->a->type, n->line);
+            break;
         case N_LOGICAL: { /* short circuit */
             gen(n->a);
             int no = jump(OP_JUMP_IF_FALSE, n->line);
@@ -140,13 +204,13 @@ static void gen(Node *n) {
         }
         case N_CALL:
             for (int i = 0; i < n->count; i++) gen(n->items[i]);
-            if (n->builtin != BI_NONE) { emit(OP_BUILTIN, n->line); emit(n->builtin, n->line); }
+            if (n->builtin) { emit(OP_BUILTIN, n->line); emit(n->builtin - 1, n->line); }
             else { emit(OP_CALL, n->line); emit16(n->slot, n->line); }
             emit(n->count, n->line);
             break;
         case N_LET:
             gen(n->a);
-            variable(n, true);
+            variable(n->sym, true, n->line);
             emit(OP_POP, n->line);
             break;
         case N_EXPR: gen(n->a); emit(OP_POP, n->line); break;
@@ -171,6 +235,7 @@ static void gen(Node *n) {
             if (n->a) gen(n->a);
             loop_body(n->b, n->d, n->c, n->line);
             break;
+        case N_FOR_IN: for_in(n); break;
         case N_BREAK:
             add_jump(&loop->breaks, &loop->break_count, jump(OP_JUMP, n->line));
             break;
