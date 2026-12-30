@@ -1,0 +1,11 @@
+let x = 10;
+let y: float = 2.5;
+x += 5;
+print(x, y, x > 3 && !(x == 0), 7 / 2, 7 % 2, "a" + str(1));
+for (let i = 0; i < 6; i += 1) {
+    if (i == 1) { continue; }
+    if (i == 4) { break; }
+    print(i);
+}
+fn fact(n: int): int { if (n <= 1) { return 1; } return n * fact(n - 1); }
+print(fact(10), len("سلام"), int("42") + 1, float(3));

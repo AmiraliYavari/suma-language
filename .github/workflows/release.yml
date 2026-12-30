@@ -1,0 +1,28 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux and Windows binaries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 zip
+          V=${GITHUB_REF_NAME#v}
+          gcc -std=c11 -O2 -static src/*.c -o suma -lm
+          sh tests/run.sh ./suma
+          x86_64-w64-mingw32-gcc -std=c11 -O2 -static -s -D__USE_MINGW_ANSI_STDIO=1 src/*.c -o suma.exe -lm
+          zip -qr "suma-$V-windows-x64.zip" suma.exe run.bat examples README.md CHANGELOG.md
+          tar czf "suma-$V-linux-x64.tar.gz" suma examples README.md CHANGELOG.md
+          awk -v v="$V" '/^## \[/ {p = index($0, "[" v "]") > 0; next} p' CHANGELOG.md > notes.md
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" suma-*.zip suma-*.tar.gz \
+            --title "Suma ${GITHUB_REF_NAME#v}" --notes-file notes.md

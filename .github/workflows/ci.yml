@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        shell: bash
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -Werror src/*.c -o suma -lm
+          sh tests/run.sh ./suma
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test with ASan and UBSan
+        run: |
+          gcc -std=c11 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DGC_MIN=64 src/*.c -o suma -lm
+          ASAN_OPTIONS=detect_leaks=0 sh tests/run.sh ./suma
